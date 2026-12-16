@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ResData Studio — Nhập liệu Nghiên cứu Đa người dùng &amp; Xuất Excel</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="8" y1="13" x2="16" y2="13"/>
+              <line x1="8" y1="17" x2="13" y2="17"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">ResData Studio</div>
+            <div class="brand-sub">Đa người dùng • Xuất Excel</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Identity & Role Card -->
+      <div class="identity-box" id="identityBox">
+        <div class="identity-top">
+          <span class="role-badge role-admin" id="sidebarRoleBadge">Quản trị</span>
+          <span class="cloud-pill" id="sidebarModePill">☁ Cloud</span>
+        </div>
+        <div class="identity-name" id="sidebarUserName">Chưa đăng nhập</div>
+      </div>
+
+      <!-- Study Switcher -->
+      <div class="study-switcher">
+        <label class="sidebar-label" for="studySelect">Nghiên cứu đang mở</label>
+        <select id="studySelect" class="select-control"></select>
+        <div class="study-switcher-actions">
+          <button type="button" class="btn btn-sm btn-ghost-outline" id="btnOpenGate">+ Mở / Tạo</button>
+          <button type="button" class="btn btn-sm btn-ghost-outline admin-only" id="btnShareStudy">Chia sẻ</button>
+          <button type="button" class="btn btn-sm btn-ghost-outline admin-only" id="btnEditStudy">Thiết lập</button>
+        </div>
+      </div>
+
+      <!-- Main Navigation -->
+      <nav class="sidebar-nav" aria-label="Điều hướng chính">
+        <button type="button" class="nav-item active" data-tab="entry">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+          </svg>
+          <span>Nhập liệu</span>
+        </button>
+
+        <button type="button" class="nav-item" data-tab="table">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+            <line x1="3" y1="9" x2="21" y2="9"/>
+            <line x1="3" y1="15" x2="21" y2="15"/>
+            <line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+          <span id="navTableLabel">Bảng dữ liệu</span>
+          <span class="nav-badge" id="navBadgeRecords">0</span>
+        </button>
+
+        <button type="button" class="nav-item admin-only" data-tab="variables">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="8" y1="6" x2="21" y2="6"/>
+            <line x1="8" y1="12" x2="21" y2="12"/>
+            <line x1="8" y1="18" x2="21" y2="18"/>
+            <line x1="3" y1="6" x2="3.01" y2="6"/>
+            <line x1="3" y1="12" x2="3.01" y2="12"/>
+            <line x1="3" y1="18" x2="3.01" y2="18"/>
+          </svg>
+          <span>Thiết kế biến</span>
+          <span class="nav-badge" id="navBadgeVars">0</span>
+        </button>
+
+        <button type="button" class="nav-item admin-only" data-tab="stats">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="20" x2="18" y2="10"/>
+            <line x1="12" y1="20" x2="12" y2="4"/>
+            <line x1="6" y1="20" x2="6" y2="14"/>
+          </svg>
+          <span>Thống kê nhanh</span>
+        </button>
+
+        <button type="button" class="nav-item admin-only" data-tab="export">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Xuất Excel &amp; Sao lưu</span>
+        </button>
+      </nav>
+
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <div class="autosave-status">
+          <span class="status-dot" id="syncStatusDot"></span>
+          <span id="syncStatusText">Đồng bộ trực tuyến Supabase</span>
+        </div>
+        <button type="button" class="btn btn-primary btn-block admin-only" id="btnSidebarQuickExport">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Xuất Excel ngay (.xlsx)</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost-outline btn-block sidebar-switch-btn" id="btnSwitchAccount" style="margin-top: 8px;">
+          Đổi nghiên cứu / Đổi tài khoản
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-container">
+      <!-- Top Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn-icon mobile-menu-btn" id="btnMobileMenu" aria-label="Mở menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+            </svg>
+          </button>
+          <div>
+            <div class="topbar-title-row">
+              <h1 id="activeStudyTitle" class="topbar-title">Nghiên cứu</h1>
+              <span id="activeStudyCode" class="code-pill">NC-2026</span>
+            </div>
+            <div id="activeStudyMeta" class="topbar-meta">0 mẫu • 0 biến số</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm cloud-only" id="btnSyncCloud" title="Tải lại dữ liệu mới nhất từ nhóm">
+            &#8635; Làm mới
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm admin-only cloud-only" id="btnTopShare">
+            Chia sẻ link
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnTopNewRecord">+ Nhập mẫu mới</button>
+          <button type="button" class="btn btn-primary admin-only" id="btnTopExport">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>Xuất Excel (.xlsx)</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Content Views -->
+      <main class="content-area">
+        <!-- VIEW 1: DATA ENTRY -->
+        <section class="view active" id="view-entry">
+          <div id="collabBanner" class="collab-banner hidden">
+            <div>
+              <strong>Chế độ Cộng tác viên nhập liệu</strong> — Bạn đang nhập với tên <strong id="collabBannerName"></strong>.
+              Dữ liệu được đồng bộ trực tiếp về kho chung của nghiên cứu này.
+            </div>
+          </div>
+
+          <div class="entry-layout">
+            <div class="entry-main">
+              <div id="editBanner" class="edit-banner hidden">
+                <div>
+                  <strong>Đang chỉnh sửa bản ghi <span id="editBannerCode"></span></strong>
+                  <span class="muted"> — Thay đổi sẽ cập nhật trực tiếp lên hệ thống.</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-secondary" id="btnCancelEdit">Hủy sửa</button>
+              </div>
+
+              <form id="entryForm" novalidate>
+                <div class="card record-id-card">
+                  <div class="record-id-row">
+                    <div class="field-group compact">
+                      <label for="inputRecordCode">Mã định danh bản ghi <span class="req">*</span></label>
+                      <input type="text" id="inputRecordCode" class="input-control mono" placeholder="VD: BN-001" required />
+                      <div class="field-help">Tự động sinh nối tiếp trên toàn nhóm để tránh trùng mã giữa các cộng tác viên.</div>
+                    </div>
+                    <div class="entry-progress-box">
+                      <div class="entry-progress-header">
+                        <span>Mức độ điền phiếu</span>
+                        <strong id="entryProgressText">0%</strong>
+                      </div>
+                      <div class="progress-track">
+                        <div class="progress-fill" id="entryProgressFill" style="width: 0%"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="entrySectionsContainer"></div>
+
+                <div class="entry-action-bar">
+                  <div class="entry-action-left">
+                    <button type="button" class="btn btn-ghost" id="btnClearForm">Xóa trắng biểu mẫu</button>
+                    <span class="shortcut-hint">Phím tắt: <kbd>Ctrl</kbd> + <kbd>Enter</kbd> để lưu nhanh</span>
+                  </div>
+                  <div class="entry-action-right">
+                    <button type="button" class="btn btn-secondary" id="btnSaveAndTable">Lưu &amp; Xem bảng</button>
+                    <button type="submit" class="btn btn-primary" id="btnSaveAndNext">Lưu &amp; Nhập tiếp</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <!-- Recent Entries Sidebar -->
+            <aside class="entry-side">
+              <div class="card">
+                <div class="card-header">
+                  <h3 id="recentListTitle">Bản ghi vừa nhập</h3>
+                  <span class="pill-count" id="recentCountBadge">0</span>
+                </div>
+                <div id="recentRecordsList" class="recent-list"></div>
+              </div>
+
+              <div class="card tip-card">
+                <h4>Mẹo nhập liệu chuẩn phân tích</h4>
+                <ul>
+                  <li>Biến định tính tự động lưu theo <strong>mã số (1, 2, 3...)</strong> để sẵn sàng chạy SPSS / R / Stata.</li>
+                  <li>Hệ thống tự ghi nhận <strong>Người nhập</strong> và thời điểm nhập cho từng bản ghi.</li>
+                  <li>Giá trị vượt ngưỡng hợp lệ sẽ hiển thị <strong>cảnh báo vàng</strong> giúp phát hiện lỗi gõ nhầm.</li>
+                </ul>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- VIEW 2: DATA TABLE -->
+        <section class="view" id="view-table">
+          <div id="collabTableNote" class="collab-banner hidden">
+            <div>
+              Bạn đang xem các bản ghi do chính bạn (<strong id="collabTableName"></strong>) đã nhập.
+              Tổng số mẫu toàn nghiên cứu hiện có <strong id="collabTotalCount">0</strong> bản ghi. Chỉ Quản trị viên mới có quyền xem toàn bộ dữ liệu nhóm và xuất Excel tổng.
+            </div>
+          </div>
+
+          <div class="card toolbar-card">
+            <div class="toolbar-row">
+              <div class="search-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="tableSearch" placeholder="Tìm theo mã bản ghi, người nhập hoặc giá trị..." />
+              </div>
+
+              <div class="toolbar-controls">
+                <select id="tableAuthorFilter" class="select-control compact-select admin-only">
+                  <option value="all">Tất cả người nhập</option>
+                </select>
+
+                <select id="tableQualityFilter" class="select-control compact-select">
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="complete">Đầy đủ thông tin</option>
+                  <option value="incomplete">Thiếu trường bắt buộc</option>
+                  <option value="partial">Có ô còn trống</option>
+                  <option value="warning">Có cảnh báo ngưỡng</option>
+                </select>
+
+                <div class="segmented-control" id="displayModeControl" role="group" aria-label="Chế độ hiển thị">
+                  <button type="button" class="seg-btn active" data-mode="label">Nhãn chữ</button>
+                  <button type="button" class="seg-btn" data-mode="code">Mã số SPSS</button>
+                  <button type="button" class="seg-btn" data-mode="both">Cả hai</button>
+                </div>
+
+                <button type="button" class="btn btn-secondary btn-sm" id="btnTableImportCsv">Nhập CSV</button>
+                <button type="button" class="btn btn-danger btn-sm hidden" id="btnDeleteSelected">Xóa đã chọn (<span id="selectedCount">0</span>)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card table-card">
+            <div class="table-wrapper" id="dataTableWrapper"></div>
+            <div class="table-footer" id="dataTableFooter"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: VARIABLE DESIGNER / CODEBOOK (ADMIN ONLY) -->
+        <section class="view" id="view-variables">
+          <div class="view-header-row">
+            <div>
+              <h2>Thiết kế Biến số &amp; Từ điển Mã hóa (Codebook)</h2>
+              <p class="muted">Mỗi nghiên cứu có bộ biến số riêng biệt. Mọi thay đổi sẽ tự động đồng bộ ngay tới tất cả cộng tác viên của nghiên cứu này.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnAddVariable">+ Thêm biến số mới</button>
+          </div>
+
+          <div class="card table-card">
+            <div class="table-wrapper" id="variablesTableWrapper"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: DESCRIPTIVE STATISTICS (ADMIN ONLY) -->
+        <section class="view" id="view-stats">
+          <div class="view-header-row">
+            <div>
+              <h2>Thống kê Mô tả Nhanh</h2>
+              <p class="muted">Tổng hợp tự động trên toàn bộ dữ liệu nhóm của nghiên cứu đang mở trước khi xuất Excel phân tích.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnStatsExportExcel">Xuất kèm bảng thống kê (.xlsx)</button>
+          </div>
+
+          <div class="kpi-grid" id="statsKpiGrid"></div>
+
+          <div class="card" style="margin-bottom: 20px;">
+            <div class="card-header">
+              <h3>Biến định lượng &amp; Thang điểm (Mean, SD, Median, IQR, Min–Max)</h3>
+            </div>
+            <div class="table-wrapper" id="numericStatsWrapper"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Phân bố Tần suất Biến định tính</h3>
+            </div>
+            <div class="cat-stats-grid" id="categoricalStatsGrid"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: EXPORT EXCEL & BACKUP (ADMIN ONLY) -->
+        <section class="view" id="view-export">
+          <div class="view-header-row">
+            <div>
+              <h2>Xuất File Excel (.xlsx) Riêng cho Nghiên cứu Này</h2>
+              <p class="muted">Mỗi nghiên cứu xuất ra file Excel độc lập gồm dữ liệu mã hóa chuẩn SPSS/R, dữ liệu nhãn chữ, từ điển biến và thống kê mô tả.</p>
+            </div>
+          </div>
+
+          <div class="export-layout">
+            <div class="export-config">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Cấu hình file Excel (.xlsx)</h3>
+                </div>
+                <div class="card-body">
+                  <div class="field-group">
+                    <label for="exportFilename">Tên file xuất ra</label>
+                    <div class="input-with-suffix">
+                      <input type="text" id="exportFilename" class="input-control" />
+                      <span class="input-suffix">.xlsx</span>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <label>Định dạng biến định tính (Chọn 1, Likert, Có/Không)</label>
+                    <div class="radio-stack" id="exportFormatRadios">
+                      <label class="radio-card">
+                        <input type="radio" name="exportFormat" value="both" checked />
+                        <div>
+                          <strong>Cả 2 sheet: Mã số (SPSS/R) + Nhãn chữ (Khuyên dùng)</strong>
+                          <span>Gồm sheet <code>Du_Lieu_Ma_Hoa</code> để chạy thống kê và sheet <code>Du_Lieu_Nhan</code> dễ đọc/làm báo cáo.</span>
+                        </div>
+                      </label>
+                      <label class="radio-card">
+                        <input type="radio" name="exportFormat" value="coded" />
+                        <div>
+                          <strong>Chỉ Mã số (1, 2, 3...) — Chuẩn SPSS / R / Stata</strong>
+                          <span>Xuất 1 sheet dữ liệu số hóa hoàn toàn để nạp trực tiếp vào phần mềm thống kê.</span>
+                        </div>
+                      </label>
+                      <label class="radio-card">
+                        <input type="radio" name="exportFormat" value="labeled" />
+                        <div>
+                          <strong>Chỉ Nhãn chữ (Nam, Nữ...) — Chuẩn Excel Pivot Table</strong>
+                          <span>Hiển thị nguyên văn nhãn tiếng Việt cho các nhóm phân loại.</span>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <label>Các sheet &amp; tùy chọn bổ sung</label>
+                    <div class="checkbox-stack">
+                      <label class="check-row">
+                        <input type="checkbox" id="optIncludeCodebook" checked />
+                        <span>Kèm sheet <strong>Tu_Dien_Bien</strong> (Codebook — bảng giải thích mã biến &amp; quy ước mã hóa)</span>
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="optIncludeStats" checked />
+                        <span>Kèm sheet <strong>Thong_Ke_Mo_Ta</strong> (Mean, SD, Median, Min, Max &amp; bảng tần suất)</span>
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="optExpandMulti" checked />
+                        <span>Tách biến <strong>Chọn nhiều</strong> thành các cột nhị phân <code>0/1</code> (chuẩn SPSS Multiple Response)</span>
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="optIncludeMeta" checked />
+                        <span>Kèm cột <strong>Người nhập</strong>, thời gian nhập &amp; tỷ lệ hoàn thiện</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <label for="optMissingValue">Ký hiệu giá trị khuyết (Missing Value)</label>
+                    <select id="optMissingValue" class="select-control">
+                      <option value="blank">Để ô trống (Khuyên dùng cho Excel, SPSS, R)</option>
+                      <option value="NA">NA (Chuẩn R / Python)</option>
+                      <option value="999">999 (Mã khuyết SPSS truyền thống)</option>
+                      <option value="-99">-99 (Mã khuyết SPSS âm)</option>
+                    </select>
+                  </div>
+
+                  <div class="export-cta-group">
+                    <button type="button" class="btn btn-primary btn-lg btn-block" id="btnDownloadXlsx">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="7 10 12 15 17 10"/>
+                        <line x1="12" y1="15" x2="12" y2="3"/>
+                      </svg>
+                      <span>Tải xuống file Excel (.xlsx)</span>
+                    </button>
+                    <div class="export-secondary-row">
+                      <button type="button" class="btn btn-secondary" id="btnDownloadCsvCoded">Xuất CSV Mã số (UTF-8)</button>
+                      <button type="button" class="btn btn-secondary" id="btnDownloadCsvLabeled">Xuất CSV Nhãn chữ</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Backup & Import Card -->
+              <div class="card" style="margin-top: 20px;">
+                <div class="card-header">
+                  <h3>Sao lưu &amp; Nhập dữ liệu</h3>
+                </div>
+                <div class="card-body">
+                  <p class="muted" style="margin-bottom: 14px; font-size: 13px;">
+                    Xuất bản sao lưu <code>.json</code> để lưu trữ dài hạn, hoặc nhập hàng loạt dòng dữ liệu sẵn có từ file <code>.csv</code> lên nghiên cứu này.
+                  </p>
+                  <div class="backup-actions">
+                    <button type="button" class="btn btn-secondary" id="btnBackupJson">Sao lưu dự án (.json)</button>
+                    <button type="button" class="btn btn-secondary" id="btnImportCsv">Nhập thêm dòng từ (.csv)</button>
+                    <button type="button" class="btn btn-secondary local-only" id="btnRestoreJson">Khôi phục cục bộ (.json)</button>
+                  </div>
+                  <input type="file" id="fileRestoreJson" accept=".json,application/json" class="hidden" />
+                  <input type="file" id="fileImportCsv" accept=".csv,text/csv" class="hidden" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Workbook Preview -->
+            <div class="export-preview">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Xem trước cấu trúc file Excel</h3>
+                  <span class="pill-count" id="previewSheetCount">4 sheets</span>
+                </div>
+                <div class="preview-sheet-tabs" id="previewSheetTabs"></div>
+                <div class="table-wrapper preview-table-wrap" id="previewTableWrapper"></div>
+                <div class="preview-footer muted" id="previewFooterNote"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: CLOUD ACCESS GATE (OPEN OR CREATE STUDY WITH ACCESS PIN) -->
+  <div class="modal-backdrop hidden" id="cloudGateBackdrop" role="dialog" aria-modal="true" aria-labelledby="cloudGateTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="cloudGateTitle">Cổng Nghiên cứu Đa người dùng (Supabase Cloud)</h3>
+          <div class="muted" style="font-size:12.5px;">Mỗi nghiên cứu tách biệt hoàn toàn theo Mã nghiên cứu &amp; Mã truy cập riêng.</div>
+        </div>
+        <button type="button" class="btn-icon modal-close" id="btnCloseGate" data-close="cloudGateBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+
+      <div class="gate-tabs">
+        <button type="button" class="gate-tab active" data-gate-tab="join">Mở / Tham gia nghiên cứu</button>
+        <button type="button" class="gate-tab" data-gate-tab="create">+ Tạo nghiên cứu mới trên Cloud</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- TAB 1: JOIN / OPEN EXISTING STUDY -->
+        <div id="gatePanelJoin">
+          <div id="savedCloudStudiesSection" class="saved-studies-box hidden">
+            <label class="field-mini-label">Nghiên cứu đã mở gần đây trên máy này (bấm để vào ngay)</label>
+            <div id="savedCloudStudiesList" class="saved-studies-list"></div>
+          </div>
+
+          <form id="joinStudyForm">
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label for="joinStudyCode">Mã nghiên cứu <span class="req">*</span></label>
+                <input type="text" id="joinStudyCode" class="input-control mono" placeholder="VD: NC-THA-2026" required />
+              </div>
+              <div class="field-group">
+                <label for="joinAuthorName">Họ tên của bạn (ghi vào cột Người nhập) <span class="req">*</span></label>
+                <input type="text" id="joinAuthorName" class="input-control" placeholder="VD: BS. Trần Lan" required />
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="joinStudyPin">Mã truy cập (Mã Cộng tác viên hoặc Mã Quản trị) <span class="req">*</span></label>
+              <input type="password" id="joinStudyPin" class="input-control mono" placeholder="Nhập mã truy cập do trưởng nhóm cấp..." required />
+              <div class="field-help">Nhập <strong>Mã Cộng tác viên</strong> để nhập liệu; nhập <strong>Mã Quản trị</strong> để thiết kế biến &amp; xuất Excel tổng.</div>
+            </div>
+
+            <div class="demo-box">
+              <div class="demo-box-text">
+                <strong>Dùng thử ngay nghiên cứu mẫu trực tuyến (<code>NC-THA-2026</code>):</strong>
+                <span>Thử chuyển qua lại giữa 2 vai trò để thấy phân quyền dữ liệu thực tế.</span>
+              </div>
+              <div class="demo-box-btns">
+                <button type="button" class="btn btn-xs btn-secondary" id="btnFillDemoAdmin">Vào quyền Quản trị (ADMIN2026)</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btnFillDemoCollab">Vào quyền Cộng tác viên (NHAP2026)</button>
+              </div>
+            </div>
+
+            <div class="gate-submit-row">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnSwitchToLocalMode">Hoặc dùng chế độ Cục bộ (Offline)</button>
+              <button type="submit" class="btn btn-primary" id="btnJoinSubmit">Mở nghiên cứu</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- TAB 2: CREATE NEW CLOUD STUDY -->
+        <div id="gatePanelCreate" class="hidden">
+          <form id="createCloudStudyForm">
+            <div class="field-group">
+              <label>Chọn mẫu bộ biến khởi tạo</label>
+              <div class="template-grid" id="templateGrid"></div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label for="newStudyName">Tên nghiên cứu <span class="req">*</span></label>
+                <input type="text" id="newStudyName" class="input-control" placeholder="VD: Khảo sát giấc ngủ sinh viên 2026" required />
+              </div>
+              <div class="field-group">
+                <label for="newStudyCode">Mã nghiên cứu duy nhất (dùng trong link) <span class="req">*</span></label>
+                <input type="text" id="newStudyCode" class="input-control mono" placeholder="VD: NC-GIACNGU-2026" required />
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="field-group">
+                <label for="newStudyCreator">Họ tên Trưởng nhóm (Quản trị viên) <span class="req">*</span></label>
+                <input type="text" id="newStudyCreator" class="input-control" placeholder="VD: ThS. Nguyễn Văn A" required />
+              </div>
+              <div class="field-group">
+                <label for="newStudyPrefix">Tiền tố Mã bản ghi</label>
+                <input type="text" id="newStudyPrefix" class="input-control mono" value="NC" maxlength="10" />
+              </div>
+            </div>
+
+            <div class="sub-panel">
+              <div class="form-grid-2">
+                <div class="field-group compact">
+                  <label for="newAdminPin">Đặt Mã Quản trị (Trưởng nhóm) <span class="req">*</span></label>
+                  <input type="text" id="newAdminPin" class="input-control mono" placeholder="Tối thiểu 4 ký tự (VD: QT2026)" required minlength="4" />
+                  <div class="field-help">Dùng để thiết kế biến, xem tất cả dữ liệu &amp; xuất Excel.</div>
+                </div>
+                <div class="field-group compact">
+                  <label for="newEntryPin">Đặt Mã Cộng tác viên (Nhập liệu) <span class="req">*</span></label>
+                  <input type="text" id="newEntryPin" class="input-control mono" placeholder="Khác mã quản trị (VD: CTV2026)" required minlength="4" />
+                  <div class="field-help">Gửi cho cộng tác viên để nhập phiếu (không sửa được biến).</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="newStudyDesc">Mô tả ngắn</label>
+              <input type="text" id="newStudyDesc" class="input-control" placeholder="Mục tiêu, đối tượng, cỡ mẫu dự kiến..." />
+            </div>
+
+            <div class="gate-submit-row">
+              <span class="muted" style="font-size:12px;">Cả hai mã truy cập được mã hóa bcrypt an toàn trên máy chủ.</span>
+              <button type="submit" class="btn btn-primary" id="btnCreateCloudSubmit">Tạo nghiên cứu trên Cloud</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SHARE STUDY LINK & ACCESS INSTRUCTIONS -->
+  <div class="modal-backdrop hidden" id="shareModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="shareModalTitle">Chia sẻ Nghiên cứu cho Cộng tác viên</h3>
+        <button type="button" class="btn-icon modal-close" data-close="shareModalBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-bottom:14px; font-size:13px;">
+          Gửi đường dẫn riêng của nghiên cứu này kèm <strong>Mã Cộng tác viên</strong> cho nhóm nhập liệu. Mọi bản ghi họ nhập sẽ tự động đổ về bảng dữ liệu chung của riêng nghiên cứu này.
+        </p>
+
+        <div class="field-group">
+          <label>Mã nghiên cứu</label>
+          <div class="input-with-unit">
+            <input type="text" id="shareCodeInput" class="input-control mono" readonly />
+            <button type="button" class="input-unit" style="cursor:pointer;" id="btnCopyShareCode">Sao chép</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label>Link truy cập trực tiếp (tự điền sẵn Mã nghiên cứu)</label>
+          <div class="input-with-unit">
+            <input type="text" id="shareUrlInput" class="input-control mono" readonly />
+            <button type="button" class="input-unit" style="cursor:pointer;" id="btnCopyShareUrl">Sao chép link</button>
+          </div>
+          <div class="field-help" id="shareLocalhostWarning"></div>
+        </div>
+
+        <div id="shareNewPinsBox" class="sub-panel hidden" style="background:#f0fdfa; border-color:#99f6e4;">
+          <strong style="display:block; color:var(--primary); margin-bottom:6px;">Lưu lại 2 mã truy cập bạn vừa tạo:</strong>
+          <div style="font-size:13px; display:flex; flex-direction:column; gap:4px;">
+            <div>• Mã Quản trị (giữ kín): <code id="shareCreatedAdminPin"></code></div>
+            <div>• Mã Cộng tác viên (gửi cho nhóm): <code id="shareCreatedEntryPin"></code></div>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-block" id="btnCopyInviteMessage">
+          Sao chép tin nhắn mời nhập liệu (gửi Zalo / Email)
+        </button>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close="shareModalBackdrop">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE / EDIT VARIABLE -->
+  <div class="modal-backdrop hidden" id="variableModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="varModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="varModalTitle">Thêm biến số mới</h3>
+        <button type="button" class="btn-icon modal-close" data-close="variableModalBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="variableForm">
+        <div class="modal-body">
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="varLabel">Nhãn biến (Câu hỏi / Chỉ tiêu) <span class="req">*</span></label>
+              <input type="text" id="varLabel" class="input-control" placeholder="VD: Huyết áp tâm thu" required />
+            </div>
+            <div class="field-group">
+              <label for="varCode">Mã biến (Tên cột Excel / SPSS) <span class="req">*</span></label>
+              <input type="text" id="varCode" class="input-control mono" placeholder="VD: HA_TamThu" required />
+              <div class="field-help">Không dấu, không khoảng trắng, bắt đầu bằng chữ cái.</div>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="varType">Loại biến số <span class="req">*</span></label>
+              <select id="varType" class="select-control">
+                <option value="number">Số (Định lượng liên tục / rời rạc)</option>
+                <option value="single">Định tính — Chọn 1 (Mã hóa số)</option>
+                <option value="likert">Thang đo Likert (1–5 / 1–7)</option>
+                <option value="multi">Chọn nhiều (Multiple Choice)</option>
+                <option value="boolean">Có / Không (Nhị phân 0/1)</option>
+                <option value="date">Ngày tháng (YYYY-MM-DD)</option>
+                <option value="text">Văn bản ngắn</option>
+                <option value="textarea">Ghi chú dài</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="varSection">Nhóm / Phần trên phiếu nhập</label>
+              <input type="text" id="varSection" class="input-control" placeholder="VD: I. Thông tin hành chính" />
+            </div>
+          </div>
+
+          <!-- Number-specific settings -->
+          <div id="varNumberSettings" class="sub-panel">
+            <div class="form-grid-4">
+              <div class="field-group">
+                <label for="varUnit">Đơn vị tính</label>
+                <input type="text" id="varUnit" class="input-control" placeholder="mmHg, kg, %" />
+              </div>
+              <div class="field-group">
+                <label for="varMin">Ngưỡng Min</label>
+                <input type="number" step="any" id="varMin" class="input-control" placeholder="Không giới hạn" />
+              </div>
+              <div class="field-group">
+                <label for="varMax">Ngưỡng Max</label>
+                <input type="number" step="any" id="varMax" class="input-control" placeholder="Không giới hạn" />
+              </div>
+              <div class="field-group">
+                <label for="varDecimals">Chữ số thập phân</label>
+                <input type="number" min="0" max="6" id="varDecimals" class="input-control" value="2" />
+              </div>
+            </div>
+            <div class="field-group" style="margin-bottom: 0;">
+              <label for="varFormula">Công thức tự tính (tùy chọn)</label>
+              <input type="text" id="varFormula" class="input-control mono" placeholder="VD: Can_Nang / ((Chieu_Cao / 100) * (Chieu_Cao / 100))" />
+              <div class="field-help">Dùng mã biến số khác kết hợp toán tử <code>+ - * / ( )</code> để tự tính khi nhập liệu.</div>
+            </div>
+          </div>
+
+          <!-- Options settings for single/likert/multi/boolean -->
+          <div id="varOptionsSettings" class="sub-panel hidden">
+            <div class="options-header">
+              <label>Bảng mã hóa giá trị (Mã số &rarr; Nhãn hiển thị)</label>
+              <div class="options-quick-btns">
+                <button type="button" class="btn btn-xs btn-ghost-outline" id="btnPresetLikert5">Mẫu Likert 1–5</button>
+                <button type="button" class="btn btn-xs btn-ghost-outline" id="btnPresetLikert7">Mẫu Likert 1–7</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btnAddOptionRow">+ Thêm lựa chọn</button>
+              </div>
+            </div>
+            <div id="varOptionsList" class="options-editor-list"></div>
+          </div>
+
+          <div class="form-grid-2" style="margin-top: 12px;">
+            <div class="field-group" style="margin-bottom: 0;">
+              <label for="varHelp">Ghi chú hướng dẫn cho người nhập liệu</label>
+              <input type="text" id="varHelp" class="input-control" placeholder="VD: Đo huyết áp sau khi nghỉ ngơi 5 phút" />
+            </div>
+            <div class="field-group" style="display:flex; align-items:flex-end; margin-bottom:0;">
+              <label class="check-row" style="padding: 9px 0;">
+                <input type="checkbox" id="varRequired" />
+                <span><strong>Bắt buộc nhập</strong> (Cảnh báo nếu bỏ trống)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="variableModalBackdrop">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveVariable">Lưu biến số</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT STUDY SETTINGS -->
+  <div class="modal-backdrop hidden" id="editStudyModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="editStudyModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="editStudyModalTitle">Thiết lập Nghiên cứu</h3>
+        <button type="button" class="btn-icon modal-close" data-close="editStudyModalBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="editStudyForm">
+        <div class="modal-body">
+          <div class="field-group">
+            <label for="editStudyName">Tên nghiên cứu <span class="req">*</span></label>
+            <input type="text" id="editStudyName" class="input-control" required />
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="editStudyCode">Mã nghiên cứu</label>
+              <input type="text" id="editStudyCode" class="input-control mono" readonly />
+            </div>
+            <div class="field-group">
+              <label for="editStudyPrefix">Tiền tố Mã bản ghi</label>
+              <input type="text" id="editStudyPrefix" class="input-control mono" maxlength="10" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="editStudyDesc">Mô tả nghiên cứu</label>
+            <textarea id="editStudyDesc" class="input-control" rows="2"></textarea>
+          </div>
+
+          <div id="editStudyPinPanel" class="sub-panel cloud-only">
+            <div class="form-grid-2">
+              <div class="field-group compact">
+                <label for="editNewEntryPin">Đổi Mã Cộng tác viên mới</label>
+                <input type="text" id="editNewEntryPin" class="input-control mono" placeholder="Để trống nếu giữ nguyên" />
+              </div>
+              <div class="field-group compact">
+                <label for="editNewAdminPin">Đổi Mã Quản trị mới</label>
+                <input type="text" id="editNewAdminPin" class="input-control mono" placeholder="Để trống nếu giữ nguyên" />
+              </div>
+            </div>
+          </div>
+
+          <div class="danger-zone">
+            <div>
+              <strong>Xóa nghiên cứu này</strong>
+              <p class="muted" style="font-size:12.5px;">Toàn bộ biến số và bản ghi của nghiên cứu này sẽ bị xóa vĩnh viễn.</p>
+            </div>
+            <button type="button" class="btn btn-danger btn-sm" id="btnDeleteStudy">Xóa nghiên cứu</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="editStudyModalBackdrop">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveStudySettings">Lưu thiết lập</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <!-- Scripts -->
+  <script defer src="js/templates.js"></script>
+  <script defer src="js/stats.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/cloud.js"></script>
+  <script defer src="js/xlsx-exporter.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>

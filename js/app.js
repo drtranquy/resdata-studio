@@ -1,0 +1,2168 @@
+/* ==========================================================================
+   ResData Studio — Main Application Controller (Supabase Cloud + Offline Local)
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const ResData = global.ResData;
+  const stats = ResData.stats;
+  const storage = ResData.storage;
+  const cloud = ResData.cloud;
+  const exporter = ResData.exporter;
+
+  const appState = {
+    mode: 'cloud', // 'cloud' | 'local'
+    // Cloud active session
+    cloudSession: null, // { studyCode, pin, authorName, role }
+    cloudStudy: null,   // { id, code, name, description, idPrefix, variables, records }
+    cloudTotalRecords: 0,
+    cloudNextRecordCode: '',
+    // Local state fallback
+    localData: null,
+    // Navigation & UI state
+    activeTab: 'entry',
+    isBusy: false,
+    // Entry form state
+    editingRecordId: null,
+    draftValues: {},
+    draftErrors: {},
+    draftWarnings: {},
+    // Table state
+    tableSearch: '',
+    tableQualityFilter: 'all',
+    tableAuthorFilter: 'all',
+    tableDisplayMode: 'label',
+    tableSortCol: 'recordCode',
+    tableSortDir: 'asc',
+    selectedRecordIds: new Set(),
+    // Variable modal state
+    editingVarId: null,
+    varCodeManuallyEdited: false,
+    // Create study modal state
+    selectedTemplateKey: 'clinical',
+    lastCreatedPins: null,
+    // Export preview state
+    previewSheetIdx: 0
+  };
+
+  /* ---------- Helpers ---------- */
+  function esc(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function isCloud() { return appState.mode === 'cloud'; }
+
+  function isAdmin() {
+    if (!isCloud()) return true;
+    return appState.cloudSession && appState.cloudSession.role === 'admin';
+  }
+
+  function getCurrentAuthorName() {
+    if (isCloud() && appState.cloudSession) return appState.cloudSession.authorName || 'Ẩn danh';
+    return 'Cục bộ (Máy này)';
+  }
+
+  function getActiveStudy() {
+    if (isCloud()) return appState.cloudStudy;
+    if (!appState.localData) return null;
+    const studies = appState.localData.studies;
+    let found = studies.find(s => s.id === appState.localData.activeStudyId);
+    if (!found && studies.length) {
+      found = studies[0];
+      appState.localData.activeStudyId = found.id;
+    }
+    return found;
+  }
+
+  function getNextRecordCode() {
+    if (isCloud() && appState.cloudNextRecordCode) return appState.cloudNextRecordCode;
+    const study = getActiveStudy();
+    return study ? storage.generateNextRecordCode(study) : 'NC-001';
+  }
+
+  function persistLocal() {
+    if (isCloud() || !appState.localData) return;
+    const study = getActiveStudy();
+    if (study) study.updatedAt = new Date().toISOString();
+    storage.saveState(appState.localData);
+  }
+
+  function toast(message, type) {
+    const container = $('toastContainer');
+    const el = document.createElement('div');
+    el.className = 'toast ' + (type || 'success');
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(function () {
+      el.style.opacity = '0';
+      el.style.transform = 'translateX(12px)';
+      el.style.transition = 'all 0.2s ease';
+      setTimeout(function () { el.remove(); }, 220);
+    }, 3400);
+  }
+
+  function openModal(backdropId) { $(backdropId).classList.remove('hidden'); }
+  function closeModal(backdropId) { $(backdropId).classList.add('hidden'); }
+
+  function applyBodyModeClasses() {
+    document.body.classList.toggle('mode-is-cloud', isCloud());
+    document.body.classList.toggle('mode-is-local', !isCloud());
+    document.body.classList.toggle('role-is-collaborator', isCloud() && !isAdmin());
+  }
+
+  /* ---------- Navigation & Shell Rendering ---------- */
+  function switchTab(tabName) {
+    if (!isAdmin() && (tabName === 'variables' || tabName === 'stats' || tabName === 'export')) {
+      tabName = 'entry';
+    }
+    appState.activeTab = tabName;
+    document.querySelectorAll('.nav-item').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === tabName);
+    });
+    document.querySelectorAll('.view').forEach(view => {
+      view.classList.toggle('active', view.id === 'view-' + tabName);
+    });
+    $('sidebar').classList.remove('open');
+
+    if (tabName === 'entry') renderEntryView();
+    else if (tabName === 'table') renderTableView();
+    else if (tabName === 'variables') renderVariablesView();
+    else if (tabName === 'stats') renderStatsView();
+    else if (tabName === 'export') renderExportView();
+  }
+
+  function renderShell() {
+    applyBodyModeClasses();
+    const study = getActiveStudy();
+
+    // Identity box
+    const roleBadge = $('sidebarRoleBadge');
+    const modePill = $('sidebarModePill');
+    if (isCloud()) {
+      const admin = isAdmin();
+      roleBadge.textContent = admin ? 'Quản trị viên' : 'Cộng tác viên';
+      roleBadge.className = 'role-badge ' + (admin ? 'role-admin' : 'role-collab');
+      modePill.textContent = '☁ Supabase Cloud';
+      $('sidebarUserName').textContent = getCurrentAuthorName();
+      $('syncStatusText').textContent = 'Đồng bộ trực tuyến Supabase';
+      $('navTableLabel').textContent = admin ? 'Bảng dữ liệu nhóm' : 'Bản ghi của tôi';
+    } else {
+      roleBadge.textContent = 'Cục bộ';
+      roleBadge.className = 'role-badge role-admin';
+      modePill.textContent = '💻 Offline';
+      $('sidebarUserName').textContent = 'Lưu trên máy này';
+      $('syncStatusText').textContent = 'Lưu tự động trên trình duyệt';
+      $('navTableLabel').textContent = 'Bảng dữ liệu';
+    }
+
+    // Study Switcher dropdown
+    const sel = $('studySelect');
+    if (isCloud()) {
+      const saved = cloud.loadSavedCloudStudies();
+      const activeCode = study ? study.code : '';
+      const activeRole = appState.cloudSession ? appState.cloudSession.role : '';
+      if (saved.length) {
+        sel.innerHTML = saved.map((item, idx) => {
+          const isCur = item.code.toLowerCase() === activeCode.toLowerCase() && item.role === activeRole;
+          const roleLbl = item.role === 'admin' ? 'QT' : 'CTV';
+          return `<option value="${idx}" ${isCur ? 'selected' : ''}>[${roleLbl}] ${esc(item.name)} (${esc(item.code)})</option>`;
+        }).join('');
+      } else if (study) {
+        sel.innerHTML = `<option value="0" selected>${esc(study.name)} (${esc(study.code)})</option>`;
+      } else {
+        sel.innerHTML = `<option value="">Chưa mở nghiên cứu...</option>`;
+      }
+    } else if (appState.localData) {
+      sel.innerHTML = appState.localData.studies.map(s =>
+        `<option value="${esc(s.id)}" ${study && s.id === study.id ? 'selected' : ''}>${esc(s.name)} (${(s.records || []).length})</option>`
+      ).join('');
+    }
+
+    if (!study) {
+      $('activeStudyTitle').textContent = 'Chưa chọn nghiên cứu';
+      $('activeStudyCode').textContent = '—';
+      $('activeStudyMeta').textContent = 'Hãy mở hoặc tạo nghiên cứu mới để bắt đầu.';
+      $('navBadgeRecords').textContent = '0';
+      $('navBadgeVars').textContent = '0';
+      return;
+    }
+
+    const summary = stats.computeStudySummary(study);
+    $('activeStudyTitle').textContent = study.name;
+    $('activeStudyCode').textContent = study.code || study.idPrefix || 'NC';
+
+    if (isCloud() && !isAdmin()) {
+      $('activeStudyMeta').textContent =
+        `Của bạn: ${summary.recordCount} mẫu • Toàn nhóm: ${appState.cloudTotalRecords} mẫu • ${summary.variableCount} biến số`;
+    } else {
+      $('activeStudyMeta').textContent =
+        `${summary.recordCount} mẫu • ${summary.variableCount} biến số • ${summary.completionRate}% hoàn thiện` +
+        (summary.warningRecords > 0 ? ` • ${summary.warningRecords} cảnh báo ngưỡng` : '');
+    }
+
+    $('navBadgeRecords').textContent = summary.recordCount;
+    $('navBadgeVars').textContent = summary.variableCount;
+
+    // Collaborator banners
+    const showCollab = isCloud() && !isAdmin();
+    $('collabBanner').classList.toggle('hidden', !showCollab);
+    $('collabTableNote').classList.toggle('hidden', !showCollab);
+    if (showCollab) {
+      $('collabBannerName').textContent = getCurrentAuthorName();
+      $('collabTableName').textContent = getCurrentAuthorName();
+      $('collabTotalCount').textContent = appState.cloudTotalRecords;
+      $('recentListTitle').textContent = 'Bản ghi của bạn gần đây';
+    } else {
+      $('recentListTitle').textContent = 'Bản ghi vừa nhập';
+    }
+  }
+
+  /* ==========================================================================
+     CLOUD ACCESS GATE & SESSION FLOW
+     ========================================================================== */
+  function openCloudGate(initialTab, prefillCode) {
+    const canClose = !!getActiveStudy();
+    $('btnCloseGate').classList.toggle('hidden', !canClose);
+
+    // Render templates in create tab
+    const grid = $('templateGrid');
+    grid.innerHTML = Object.values(ResData.templates).map(t => `
+      <div class="template-card${t.key === appState.selectedTemplateKey ? ' selected' : ''}" data-tpl="${t.key}">
+        <div class="template-card-title">${esc(t.title)}</div>
+        <div class="template-card-sub">${esc(t.subtitle)}</div>
+      </div>`).join('');
+
+    // Render saved cloud studies shortcuts
+    const saved = cloud.loadSavedCloudStudies();
+    const savedSection = $('savedCloudStudiesSection');
+    const savedList = $('savedCloudStudiesList');
+    if (saved.length) {
+      savedSection.classList.remove('hidden');
+      savedList.innerHTML = saved.map((item, idx) => `
+        <div class="saved-study-item" data-saved-idx="${idx}">
+          <div class="saved-study-main">
+            <div class="saved-study-title">${esc(item.name)} <code style="margin-left:4px;">${esc(item.code)}</code></div>
+            <div class="saved-study-sub">
+              ${item.role === 'admin' ? 'Quản trị viên' : 'Cộng tác viên'} • ${esc(item.authorName)}
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="btn btn-xs btn-secondary">Mở lại</span>
+            <button type="button" class="btn-icon danger" data-remove-saved="${idx}" title="Gỡ khỏi danh sách nhanh">&times;</button>
+          </div>
+        </div>`).join('');
+    } else {
+      savedSection.classList.add('hidden');
+    }
+
+    if (prefillCode) {
+      $('joinStudyCode').value = prefillCode;
+    } else if (appState.cloudSession && !$('joinStudyCode').value) {
+      $('joinStudyCode').value = appState.cloudSession.studyCode || '';
+    }
+    if (appState.cloudSession && appState.cloudSession.authorName && !$('joinAuthorName').value) {
+      $('joinAuthorName').value = appState.cloudSession.authorName;
+    }
+
+    setGateTab(initialTab || 'join');
+    openModal('cloudGateBackdrop');
+  }
+
+  function setGateTab(tab) {
+    document.querySelectorAll('.gate-tab').forEach(b => b.classList.toggle('active', b.dataset.gateTab === tab));
+    $('gatePanelJoin').classList.toggle('hidden', tab !== 'join');
+    $('gatePanelCreate').classList.toggle('hidden', tab !== 'create');
+  }
+
+  async function connectToCloudStudy({ studyCode, pin, authorName, silent }) {
+    const res = await cloud.openCloudStudy({ studyCode, pin, authorName });
+    appState.mode = 'cloud';
+    appState.cloudSession = {
+      studyCode: res.study.code,
+      pin,
+      authorName: authorName.trim(),
+      role: res.role
+    };
+    appState.cloudStudy = {
+      ...res.study,
+      records: res.records || []
+    };
+    appState.cloudTotalRecords = res.totalRecords || 0;
+    appState.cloudNextRecordCode = res.nextRecordCode || '';
+    appState.selectedRecordIds.clear();
+    appState.tableAuthorFilter = 'all';
+
+    cloud.saveActiveSession(appState.cloudSession);
+    cloud.saveCloudStudyShortcut({
+      code: res.study.code,
+      name: res.study.name,
+      role: res.role,
+      authorName: authorName.trim(),
+      pin
+    });
+
+    // Update URL query cleanly without reloading
+    try {
+      const url = new URL(global.location.href);
+      url.searchParams.set('study', res.study.code);
+      global.history.replaceState({}, '', url.toString());
+    } catch (_) {}
+
+    resetEntryForm(false);
+    renderShell();
+    switchTab(isAdmin() ? appState.activeTab : 'entry');
+
+    if (!silent) {
+      const roleLabel = res.role === 'admin' ? 'Quản trị viên' : 'Cộng tác viên';
+      toast(`Đã mở "${res.study.name}" với quyền ${roleLabel}.`, 'success');
+    }
+    return res;
+  }
+
+  async function syncActiveCloudStudy(showToast) {
+    if (!isCloud() || !appState.cloudSession) return;
+    const btn = $('btnSyncCloud');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await cloud.openCloudStudy({
+        studyCode: appState.cloudSession.studyCode,
+        pin: appState.cloudSession.pin,
+        authorName: appState.cloudSession.authorName
+      });
+      appState.cloudStudy = {
+        ...res.study,
+        records: res.records || []
+      };
+      appState.cloudTotalRecords = res.totalRecords || 0;
+      appState.cloudNextRecordCode = res.nextRecordCode || '';
+      if (!appState.editingRecordId) {
+        $('inputRecordCode').value = appState.cloudNextRecordCode;
+      }
+      renderShell();
+      if (appState.activeTab === 'entry') renderEntryView();
+      else if (appState.activeTab === 'table') renderTableView();
+      else if (appState.activeTab === 'variables') renderVariablesView();
+      else if (appState.activeTab === 'stats') renderStatsView();
+      else if (appState.activeTab === 'export') renderExportView();
+      if (showToast) toast(`Đã đồng bộ mới nhất (${appState.cloudTotalRecords} mẫu toàn nhóm).`, 'success');
+    } catch (err) {
+      toast('Lỗi đồng bộ: ' + err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openShareModal(newPins) {
+    const study = getActiveStudy();
+    if (!study) return;
+    const shareUrl = cloud.buildShareUrl(study.code);
+    $('shareCodeInput').value = study.code;
+    $('shareUrlInput').value = shareUrl;
+
+    const isLocalhost = /127\.0\.0\.1|localhost|file:/i.test(shareUrl);
+    $('shareLocalhostWarning').innerHTML = isLocalhost
+      ? '⚠ Hiện app đang mở trên máy cục bộ. Sau khi tải thư mục web lên <strong>Vercel / Netlify</strong>, link chia sẻ sẽ tự đổi thành đường dẫn công khai cho cả nhóm.'
+      : 'Cộng tác viên chỉ cần mở link này, điền Họ tên và Mã Cộng tác viên để nhập liệu.';
+
+    const pinsBox = $('shareNewPinsBox');
+    if (newPins) {
+      pinsBox.classList.remove('hidden');
+      $('shareCreatedAdminPin').textContent = newPins.adminPin;
+      $('shareCreatedEntryPin').textContent = newPins.entryPin;
+      appState.lastCreatedPins = newPins;
+    } else {
+      pinsBox.classList.add('hidden');
+    }
+    openModal('shareModalBackdrop');
+  }
+
+  function copyText(text, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast(okMsg, 'success')).catch(() => {
+        fallbackCopy(text, okMsg);
+      });
+    } else {
+      fallbackCopy(text, okMsg);
+    }
+  }
+
+  function fallbackCopy(text, okMsg) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast(okMsg, 'success'); } catch (_) {}
+    document.body.removeChild(ta);
+  }
+
+  /* ==========================================================================
+     VIEW 1: DATA ENTRY FORM
+     ========================================================================== */
+  function resetEntryForm(preserveCode) {
+    appState.editingRecordId = null;
+    appState.draftValues = {};
+    appState.draftErrors = {};
+    appState.draftWarnings = {};
+
+    $('editBanner').classList.add('hidden');
+    $('btnSaveAndNext').textContent = 'Lưu & Nhập tiếp';
+    $('btnSaveAndTable').textContent = 'Lưu & Xem bảng';
+
+    if (!preserveCode) {
+      $('inputRecordCode').value = getNextRecordCode();
+    }
+    renderEntryFields();
+    updateEntryProgress();
+  }
+
+  function loadRecordForEditing(recordId) {
+    const study = getActiveStudy();
+    if (!study) return;
+    const rec = (study.records || []).find(r => r.id === recordId);
+    if (!rec) return;
+
+    appState.editingRecordId = rec.id;
+    appState.draftValues = JSON.parse(JSON.stringify(rec.values || {}));
+    appState.draftErrors = {};
+    appState.draftWarnings = {};
+
+    $('inputRecordCode').value = rec.recordCode || '';
+    $('editBannerCode').textContent = rec.recordCode || '';
+    $('editBanner').classList.remove('hidden');
+    $('btnSaveAndNext').textContent = 'Cập nhật bản ghi';
+    $('btnSaveAndTable').textContent = 'Cập nhật & Xem bảng';
+
+    switchTab('entry');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function renderEntryView() {
+    renderShell();
+    if (!getActiveStudy()) return;
+    if (!appState.editingRecordId && !$('inputRecordCode').value) {
+      $('inputRecordCode').value = getNextRecordCode();
+    }
+    renderEntryFields();
+    updateEntryProgress();
+    renderRecentRecords();
+  }
+
+  function groupVariablesBySection(variables) {
+    const sections = [];
+    const map = new Map();
+    (variables || []).forEach(v => {
+      const sec = (v.section || 'Thông tin nghiên cứu').trim();
+      if (!map.has(sec)) {
+        const group = { title: sec, vars: [] };
+        map.set(sec, group);
+        sections.push(group);
+      }
+      map.get(sec).vars.push(v);
+    });
+    return sections;
+  }
+
+  function renderEntryFields() {
+    const study = getActiveStudy();
+    const container = $('entrySectionsContainer');
+    if (!study) { container.innerHTML = ''; return; }
+    const vars = study.variables || [];
+
+    if (!vars.length) {
+      container.innerHTML = `
+        <div class="card empty-state">
+          <h4>Nghiên cứu chưa có biến số nào</h4>
+          <p>${isAdmin() ? 'Hãy sang mục <strong>Thiết kế biến</strong> để thêm các câu hỏi / chỉ tiêu cần thu thập.' : 'Trưởng nhóm chưa thiết lập danh sách biến số cho nghiên cứu này.'}</p>
+          ${isAdmin() ? '<button type="button" class="btn btn-primary" style="margin-top:12px;" id="btnGoDesignVars">Thiết kế biến ngay</button>' : ''}
+        </div>`;
+      const btn = $('btnGoDesignVars');
+      if (btn) btn.addEventListener('click', () => switchTab('variables'));
+      return;
+    }
+
+    const sections = groupVariablesBySection(vars);
+    container.innerHTML = sections.map(sec => {
+      const fieldsHtml = sec.vars.map(v => renderSingleField(v)).join('');
+      return `
+        <div class="card section-card">
+          <div class="card-header">
+            <h3>${esc(sec.title)}</h3>
+            <span class="muted" style="font-size:12px;">${sec.vars.length} biến</span>
+          </div>
+          <div class="section-fields-grid">${fieldsHtml}</div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderSingleField(v) {
+    const val = appState.draftValues[v.code];
+    const err = appState.draftErrors[v.code];
+    const warn = appState.draftWarnings[v.code];
+    const isFullWidth = v.type === 'likert' || v.type === 'textarea' || v.type === 'multi' || ((v.options || []).length > 4);
+    const spanClass = isFullWidth ? ' field-span-2' : '';
+
+    const labelHtml = `
+      <label for="fld_${esc(v.code)}">
+        <span>${esc(v.label)}${v.required ? ' <span class="req">*</span>' : ''}</span>
+        <span class="var-code-tag">${esc(v.code)}</span>
+        ${v.formula ? '<span class="auto-calc-tag">Tự tính</span>' : ''}
+      </label>`;
+
+    let controlHtml = '';
+
+    if (v.type === 'number') {
+      const invalidCls = err ? ' is-invalid' : (warn ? ' is-warning' : '');
+      const rangeHint = [];
+      if (v.min !== undefined && v.min !== '' && v.min !== null) rangeHint.push('Min: ' + v.min);
+      if (v.max !== undefined && v.max !== '' && v.max !== null) rangeHint.push('Max: ' + v.max);
+      const placeholder = rangeHint.length ? rangeHint.join(' – ') : 'Nhập số...';
+      const numStr = (val !== undefined && val !== null) ? String(val) : '';
+
+      const inputEl = `<input type="number" step="any" id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" value="${esc(numStr)}" placeholder="${esc(placeholder)}" />`;
+      controlHtml = v.unit
+        ? `<div class="input-with-unit">${inputEl}<span class="input-unit">${esc(v.unit)}</span></div>`
+        : inputEl;
+    } else if (v.type === 'single' || v.type === 'boolean') {
+      const opts = v.options && v.options.length
+        ? v.options
+        : [{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }];
+      controlHtml = `<div class="choice-pills" data-choice-group="${esc(v.code)}">` +
+        opts.map(opt => {
+          const selected = String(val) === String(opt.code);
+          return `
+            <label class="choice-pill${selected ? ' selected' : ''}">
+              <input type="radio" name="fld_${esc(v.code)}" data-var="${esc(v.code)}" value="${esc(opt.code)}" ${selected ? 'checked' : ''} />
+              <span class="choice-code">${esc(opt.code)}</span>
+              <span>${esc(opt.label)}</span>
+            </label>`;
+        }).join('') +
+        `</div>`;
+    } else if (v.type === 'likert') {
+      const opts = v.options && v.options.length ? v.options : [
+        { code: '1', label: '1' }, { code: '2', label: '2' }, { code: '3', label: '3' }, { code: '4', label: '4' }, { code: '5', label: '5' }
+      ];
+      controlHtml = `<div class="likert-scale" data-choice-group="${esc(v.code)}">` +
+        opts.map(opt => {
+          const selected = String(val) === String(opt.code);
+          return `
+            <button type="button" class="likert-btn${selected ? ' selected' : ''}" data-likert-var="${esc(v.code)}" data-val="${esc(opt.code)}">
+              <span class="likert-num">${esc(opt.code)}</span>
+              <span class="likert-lbl">${esc(opt.label)}</span>
+            </button>`;
+        }).join('') +
+        `</div>`;
+    } else if (v.type === 'multi') {
+      const selectedArr = Array.isArray(val) ? val.map(String) : [];
+      controlHtml = `<div class="multi-choices" data-multi-group="${esc(v.code)}">` +
+        (v.options || []).map(opt => {
+          const checked = selectedArr.includes(String(opt.code));
+          return `
+            <label class="multi-chip${checked ? ' selected' : ''}">
+              <input type="checkbox" data-multi-var="${esc(v.code)}" value="${esc(opt.code)}" ${checked ? 'checked' : ''} />
+              <span class="choice-code">${esc(opt.code)}</span>
+              <span>${esc(opt.label)}</span>
+            </label>`;
+        }).join('') +
+        `</div>`;
+    } else if (v.type === 'date') {
+      const invalidCls = err ? ' is-invalid' : '';
+      controlHtml = `
+        <div class="input-with-unit">
+          <input type="date" id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" value="${esc(val || '')}" />
+          <button type="button" class="input-unit" style="cursor:pointer;" data-set-today="${esc(v.code)}" title="Điền ngày hôm nay">Hôm nay</button>
+        </div>`;
+    } else if (v.type === 'textarea') {
+      const invalidCls = err ? ' is-invalid' : '';
+      controlHtml = `<textarea id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" rows="2" placeholder="Nhập ghi chú...">${esc(val || '')}</textarea>`;
+    } else {
+      const invalidCls = err ? ' is-invalid' : '';
+      controlHtml = `<input type="text" id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" value="${esc(val || '')}" placeholder="Nhập thông tin..." />`;
+    }
+
+    const helpHtml = v.helpText ? `<div class="field-help">${esc(v.helpText)}</div>` : '';
+    const errHtml = err ? `<div class="field-msg-error" data-msg-for="${esc(v.code)}">✕ ${esc(err)}</div>` : `<div class="field-msg-error hidden" data-msg-for="${esc(v.code)}"></div>`;
+    const warnHtml = warn ? `<div class="field-msg-warn" data-warn-for="${esc(v.code)}">⚠ ${esc(warn)}</div>` : `<div class="field-msg-warn hidden" data-warn-for="${esc(v.code)}"></div>`;
+
+    return `<div class="field-group${spanClass}" data-field-wrap="${esc(v.code)}">${labelHtml}${controlHtml}${helpHtml}${errHtml}${warnHtml}</div>`;
+  }
+
+  function recomputeFormulas(changedVarCode) {
+    const study = getActiveStudy();
+    if (!study) return;
+    (study.variables || []).forEach(v => {
+      if (!v.formula || v.code === changedVarCode) return;
+      const res = stats.evaluateFormula(v.formula, appState.draftValues);
+      if (res !== null) {
+        const dec = typeof v.decimals === 'number' ? v.decimals : 2;
+        const rounded = Number(res.toFixed(dec));
+        appState.draftValues[v.code] = rounded;
+        const inputEl = $('fld_' + v.code);
+        if (inputEl) {
+          inputEl.value = rounded;
+          checkLiveSingleValidation(v);
+        }
+      }
+    });
+  }
+
+  function checkLiveSingleValidation(variable) {
+    const val = appState.draftValues[variable.code];
+    delete appState.draftErrors[variable.code];
+    delete appState.draftWarnings[variable.code];
+
+    const inputEl = $('fld_' + variable.code);
+    const errEl = document.querySelector(`[data-msg-for="${variable.code}"]`);
+    const warnEl = document.querySelector(`[data-warn-for="${variable.code}"]`);
+
+    if (!stats.isEmptyValue(val) && variable.type === 'number') {
+      const n = stats.toNumber(val);
+      if (!Number.isFinite(n)) {
+        appState.draftErrors[variable.code] = 'Giá trị phải là số hợp lệ';
+      } else {
+        if (variable.min !== undefined && variable.min !== '' && variable.min !== null && n < Number(variable.min)) {
+          appState.draftWarnings[variable.code] = `Thấp hơn ngưỡng tối thiểu (${variable.min})`;
+        } else if (variable.max !== undefined && variable.max !== '' && variable.max !== null && n > Number(variable.max)) {
+          appState.draftWarnings[variable.code] = `Cao hơn ngưỡng tối đa (${variable.max})`;
+        }
+      }
+    }
+
+    if (inputEl) {
+      inputEl.classList.toggle('is-invalid', !!appState.draftErrors[variable.code]);
+      inputEl.classList.toggle('is-warning', !appState.draftErrors[variable.code] && !!appState.draftWarnings[variable.code]);
+    }
+    if (errEl) {
+      if (appState.draftErrors[variable.code]) {
+        errEl.textContent = '✕ ' + appState.draftErrors[variable.code];
+        errEl.classList.remove('hidden');
+      } else {
+        errEl.classList.add('hidden');
+      }
+    }
+    if (warnEl) {
+      if (appState.draftWarnings[variable.code]) {
+        warnEl.textContent = '⚠ ' + appState.draftWarnings[variable.code];
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.classList.add('hidden');
+      }
+    }
+  }
+
+  function updateEntryProgress() {
+    const study = getActiveStudy();
+    const vars = (study && study.variables) || [];
+    if (!vars.length) {
+      $('entryProgressText').textContent = '0%';
+      $('entryProgressFill').style.width = '0%';
+      return;
+    }
+    let filled = 0;
+    vars.forEach(v => {
+      if (!stats.isEmptyValue(appState.draftValues[v.code])) filled++;
+    });
+    const pct = Math.round((filled / vars.length) * 100);
+    $('entryProgressText').textContent = `${filled}/${vars.length} (${pct}%)`;
+    $('entryProgressFill').style.width = pct + '%';
+  }
+
+  async function saveCurrentEntry(goToTable) {
+    if (appState.isBusy) return;
+    const study = getActiveStudy();
+    if (!study) return;
+
+    const recordCode = $('inputRecordCode').value.trim();
+    if (!recordCode) {
+      toast('Vui lòng nhập Mã định danh bản ghi.', 'error');
+      $('inputRecordCode').focus();
+      return;
+    }
+
+    const cleanValues = {};
+    (study.variables || []).forEach(v => {
+      const raw = appState.draftValues[v.code];
+      if (stats.isEmptyValue(raw)) {
+        cleanValues[v.code] = v.type === 'multi' ? [] : '';
+      } else if (v.type === 'number') {
+        const n = stats.toNumber(raw);
+        cleanValues[v.code] = Number.isFinite(n) ? n : raw;
+      } else {
+        cleanValues[v.code] = raw;
+      }
+    });
+
+    const check = stats.validateRecord(study, cleanValues);
+    appState.draftErrors = check.errors;
+    appState.draftWarnings = check.warnings;
+
+    if (!check.isValid) {
+      renderEntryFields();
+      const firstErrCode = Object.keys(check.errors)[0];
+      const el = document.querySelector(`[data-field-wrap="${firstErrCode}"]`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast(`Còn ${Object.keys(check.errors).length} trường bắt buộc chưa nhập hoặc chưa hợp lệ.`, 'error');
+      return;
+    }
+
+    appState.isBusy = true;
+    $('btnSaveAndNext').disabled = true;
+    $('btnSaveAndTable').disabled = true;
+
+    try {
+      if (isCloud()) {
+        const res = await cloud.upsertCloudRecord({
+          studyCode: appState.cloudSession.studyCode,
+          pin: appState.cloudSession.pin,
+          recordId: appState.editingRecordId,
+          recordCode,
+          values: cleanValues,
+          authorName: appState.cloudSession.authorName
+        });
+
+        if (appState.editingRecordId) {
+          const idx = study.records.findIndex(r => r.id === appState.editingRecordId);
+          if (idx !== -1) study.records[idx] = res.record;
+          toast(`Đã cập nhật bản ghi ${res.record.recordCode} lên Cloud.`, 'success');
+        } else {
+          study.records.push(res.record);
+          toast(
+            check.hasWarnings
+              ? `Đã lưu ${res.record.recordCode} lên Cloud (lưu ý: có cảnh báo ngưỡng).`
+              : `Đã lưu bản ghi ${res.record.recordCode} lên Cloud!`,
+            check.hasWarnings ? 'warning' : 'success'
+          );
+        }
+        appState.cloudTotalRecords = res.totalRecords;
+        appState.cloudNextRecordCode = res.nextRecordCode;
+      } else {
+        // Local mode
+        const dup = (study.records || []).find(r =>
+          r.recordCode.toLowerCase() === recordCode.toLowerCase() && r.id !== appState.editingRecordId
+        );
+        if (dup) {
+          toast(`Mã bản ghi "${recordCode}" đã tồn tại. Vui lòng chọn mã khác.`, 'error');
+          $('inputRecordCode').focus();
+          return;
+        }
+        const now = new Date().toISOString();
+        if (appState.editingRecordId) {
+          const idx = study.records.findIndex(r => r.id === appState.editingRecordId);
+          if (idx !== -1) {
+            study.records[idx] = { ...study.records[idx], recordCode, updatedAt: now, values: cleanValues };
+          }
+          persistLocal();
+          toast(`Đã cập nhật bản ghi ${recordCode}.`, 'success');
+        } else {
+          study.records.push({
+            id: ResData.uid('rec'),
+            recordCode,
+            enteredBy: getCurrentAuthorName(),
+            createdAt: now,
+            updatedAt: now,
+            values: cleanValues
+          });
+          persistLocal();
+          toast(`Đã lưu bản ghi ${recordCode} thành công!`, check.hasWarnings ? 'warning' : 'success');
+        }
+      }
+
+      resetEntryForm(false);
+      renderShell();
+      renderRecentRecords();
+
+      if (goToTable) {
+        switchTab('table');
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        const firstInput = document.querySelector('#entrySectionsContainer input, #entrySectionsContainer textarea');
+        if (firstInput) firstInput.focus();
+      }
+    } catch (err) {
+      toast('Lỗi lưu bản ghi: ' + err.message, 'error');
+    } finally {
+      appState.isBusy = false;
+      $('btnSaveAndNext').disabled = false;
+      $('btnSaveAndTable').disabled = false;
+    }
+  }
+
+  function renderRecentRecords() {
+    const study = getActiveStudy();
+    const records = (study && study.records) || [];
+    $('recentCountBadge').textContent = records.length;
+
+    const container = $('recentRecordsList');
+    if (!records.length) {
+      container.innerHTML = `<div class="muted" style="padding:18px 10px; text-align:center; font-size:12.5px;">Chưa có bản ghi nào. Hãy nhập mẫu đầu tiên!</div>`;
+      return;
+    }
+
+    const recent = records.slice(-6).reverse();
+    const previewVars = (study.variables || []).slice(0, 2);
+
+    container.innerHTML = recent.map(rec => {
+      const q = stats.getRecordQuality(study, rec);
+      const summaryText = previewVars.map(v => {
+        const formatted = stats.formatCellDisplay(v, rec.values ? rec.values[v.code] : '', 'label');
+        return formatted ? `${v.code}: ${formatted}` : null;
+      }).filter(Boolean).join(' • ') || `${q.filled}/${q.total} biến`;
+
+      return `
+        <div class="recent-item">
+          <div style="min-width:0;">
+            <div class="recent-item-code">${esc(rec.recordCode)}</div>
+            <div class="recent-item-sub" title="${esc(summaryText)}">${esc(rec.enteredBy ? rec.enteredBy + ' • ' : '')}${esc(summaryText)}</div>
+          </div>
+          <div class="recent-item-actions">
+            <button type="button" class="btn-icon" data-recent-edit="${esc(rec.id)}" title="Chỉnh sửa">&#9998;</button>
+            <button type="button" class="btn-icon" data-recent-dup="${esc(rec.id)}" title="Nhân bản">&#10064;</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  async function duplicateRecord(recordId) {
+    const study = getActiveStudy();
+    const rec = (study.records || []).find(r => r.id === recordId);
+    if (!rec) return;
+
+    try {
+      if (isCloud()) {
+        const res = await cloud.upsertCloudRecord({
+          studyCode: appState.cloudSession.studyCode,
+          pin: appState.cloudSession.pin,
+          recordId: null,
+          recordCode: appState.cloudNextRecordCode || '',
+          values: JSON.parse(JSON.stringify(rec.values || {})),
+          authorName: appState.cloudSession.authorName
+        });
+        study.records.push(res.record);
+        appState.cloudTotalRecords = res.totalRecords;
+        appState.cloudNextRecordCode = res.nextRecordCode;
+        toast(`Đã nhân bản ${rec.recordCode} thành ${res.record.recordCode}.`, 'success');
+      } else {
+        const now = new Date().toISOString();
+        const newCode = storage.generateNextRecordCode(study);
+        study.records.push({
+          id: ResData.uid('rec'),
+          recordCode: newCode,
+          enteredBy: getCurrentAuthorName(),
+          createdAt: now,
+          updatedAt: now,
+          values: JSON.parse(JSON.stringify(rec.values || {}))
+        });
+        persistLocal();
+        toast(`Đã nhân bản ${rec.recordCode} thành ${newCode}.`, 'success');
+      }
+      renderShell();
+      if (appState.activeTab === 'table') renderTableView();
+      else renderRecentRecords();
+    } catch (err) {
+      toast('Lỗi nhân bản: ' + err.message, 'error');
+    }
+  }
+
+  /* ==========================================================================
+     VIEW 2: DATA TABLE
+     ========================================================================== */
+  function renderTableView() {
+    renderShell();
+    const study = getActiveStudy();
+    if (!study) return;
+    const vars = study.variables || [];
+    const records = study.records || [];
+
+    // Populate author filter dropdown for admins
+    const authorSelect = $('tableAuthorFilter');
+    const authors = Array.from(new Set(records.map(r => (r.enteredBy || '').trim()).filter(Boolean))).sort();
+    const prevAuthor = appState.tableAuthorFilter;
+    authorSelect.innerHTML = `<option value="all">Tất cả người nhập (${authors.length})</option>` +
+      authors.map(a => `<option value="${esc(a)}" ${a === prevAuthor ? 'selected' : ''}>${esc(a)}</option>`).join('');
+
+    const qLower = appState.tableSearch.trim().toLowerCase();
+    let filtered = records.filter(rec => {
+      const quality = stats.getRecordQuality(study, rec);
+      if (appState.tableQualityFilter !== 'all' && quality.status !== appState.tableQualityFilter) return false;
+      if (appState.tableAuthorFilter !== 'all' && (rec.enteredBy || '') !== appState.tableAuthorFilter) return false;
+      if (!qLower) return true;
+      if (String(rec.recordCode || '').toLowerCase().includes(qLower)) return true;
+      if (String(rec.enteredBy || '').toLowerCase().includes(qLower)) return true;
+      return vars.some(v => stats.formatCellDisplay(v, rec.values ? rec.values[v.code] : '', 'both').toLowerCase().includes(qLower));
+    });
+
+    const col = appState.tableSortCol;
+    const dir = appState.tableSortDir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      if (col === 'recordCode') return (a.recordCode || '').localeCompare(b.recordCode || '', 'vi', { numeric: true }) * dir;
+      if (col === 'enteredBy') return (a.enteredBy || '').localeCompare(b.enteredBy || '', 'vi') * dir;
+      const vObj = vars.find(v => v.code === col);
+      const va = a.values ? a.values[col] : '';
+      const vb = b.values ? b.values[col] : '';
+      if (vObj && (vObj.type === 'number' || vObj.type === 'likert')) {
+        const na = stats.toNumber(va);
+        const nb = stats.toNumber(vb);
+        if (!Number.isFinite(na) && !Number.isFinite(nb)) return 0;
+        if (!Number.isFinite(na)) return 1;
+        if (!Number.isFinite(nb)) return -1;
+        return (na - nb) * dir;
+      }
+      return String(va || '').localeCompare(String(vb || ''), 'vi', { numeric: true }) * dir;
+    });
+
+    const validSelected = new Set([...appState.selectedRecordIds].filter(id => records.some(r => r.id === id)));
+    appState.selectedRecordIds = validSelected;
+    $('selectedCount').textContent = validSelected.size;
+    $('btnDeleteSelected').classList.toggle('hidden', validSelected.size === 0);
+
+    const wrapper = $('dataTableWrapper');
+    if (!records.length) {
+      wrapper.innerHTML = `
+        <div class="empty-state">
+          <h4>${isCloud() && !isAdmin() ? 'Bạn chưa nhập bản ghi nào trong nghiên cứu này' : 'Chưa có dữ liệu nào được nhập'}</h4>
+          <p>Hãy bắt đầu nhập mẫu đầu tiên hoặc nhập hàng loạt từ file CSV.</p>
+          <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btnEmptyGoEntry">+ Nhập mẫu đầu tiên</button>
+        </div>`;
+      const btn = $('btnEmptyGoEntry');
+      if (btn) btn.addEventListener('click', () => { resetEntryForm(false); switchTab('entry'); });
+      $('dataTableFooter').textContent = '0 bản ghi';
+      return;
+    }
+
+    const allChecked = filtered.length > 0 && filtered.every(r => validSelected.has(r.id));
+    const sortArrow = (c) => appState.tableSortCol === c ? (appState.tableSortDir === 'asc' ? ' ▲' : ' ▼') : '';
+
+    const thead = `
+      <thead>
+        <tr>
+          <th class="sticky-col-left" style="width:36px;">
+            <input type="checkbox" id="chkSelectAllRows" ${allChecked ? 'checked' : ''} aria-label="Chọn tất cả" />
+          </th>
+          <th class="sortable" data-sort="recordCode" style="min-width:105px;">
+            Mã bản ghi${sortArrow('recordCode')}
+            <span class="th-sub">Ma_Ban_Ghi</span>
+          </th>
+          <th class="sortable" data-sort="enteredBy" style="min-width:130px;">
+            Người nhập${sortArrow('enteredBy')}
+            <span class="th-sub">Nguoi_Nhap</span>
+          </th>
+          <th style="min-width:110px;">Trạng thái</th>
+          ${vars.map(v => `
+            <th class="sortable" data-sort="${esc(v.code)}" title="${esc(v.label)}">
+              ${esc(v.label)}${sortArrow(v.code)}
+              <span class="th-sub">${esc(v.code)}${v.unit ? ' (' + esc(v.unit) + ')' : ''}</span>
+            </th>`).join('')}
+          <th class="sticky-col-right" style="min-width:115px; text-align:right;">Thao tác</th>
+        </tr>
+      </thead>`;
+
+    const statusMeta = {
+      complete: { cls: 'q-complete', text: 'Đầy đủ' },
+      partial: { cls: 'q-partial', text: 'Còn ô trống' },
+      warning: { cls: 'q-warning', text: 'Cảnh báo ngưỡng' },
+      incomplete: { cls: 'q-incomplete', text: 'Thiếu bắt buộc' }
+    };
+
+    const tbody = filtered.length ? `<tbody>` + filtered.map(rec => {
+      const q = stats.getRecordQuality(study, rec);
+      const st = statusMeta[q.status] || statusMeta.complete;
+      const checked = validSelected.has(rec.id);
+
+      const cells = vars.map(v => {
+        const raw = rec.values ? rec.values[v.code] : undefined;
+        const empty = stats.isEmptyValue(raw);
+        const formatted = empty ? '—' : stats.formatCellDisplay(v, raw, appState.tableDisplayMode);
+        let cls = [];
+        if (v.type === 'number') cls.push('num-cell');
+        if (empty) cls.push('cell-missing');
+        else if (v.type === 'number') {
+          const n = stats.toNumber(raw);
+          if (Number.isFinite(n)) {
+            if ((v.min !== undefined && v.min !== '' && v.min !== null && n < Number(v.min)) ||
+                (v.max !== undefined && v.max !== '' && v.max !== null && n > Number(v.max))) {
+              cls.push('cell-warn');
+            }
+          }
+        }
+        return `<td class="${cls.join(' ')}" style="white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis;" title="${esc(formatted)}">${esc(formatted)}</td>`;
+      }).join('');
+
+      return `
+        <tr data-row-id="${esc(rec.id)}">
+          <td class="sticky-col-left">
+            <input type="checkbox" class="row-select-chk" data-rec-id="${esc(rec.id)}" ${checked ? 'checked' : ''} />
+          </td>
+          <td class="mono" style="font-weight:700; white-space:nowrap;">${esc(rec.recordCode)}</td>
+          <td style="white-space:nowrap;">${esc(rec.enteredBy || '—')}</td>
+          <td><span class="quality-badge ${st.cls}">${st.text}</span></td>
+          ${cells}
+          <td class="sticky-col-right" style="text-align:right; white-space:nowrap;">
+            <button type="button" class="btn-icon" data-row-edit="${esc(rec.id)}" title="Chỉnh sửa">&#9998;</button>
+            <button type="button" class="btn-icon" data-row-dup="${esc(rec.id)}" title="Nhân bản">&#10064;</button>
+            <button type="button" class="btn-icon danger" data-row-del="${esc(rec.id)}" title="Xóa">&#128465;</button>
+          </td>
+        </tr>`;
+    }).join('') + `</tbody>` : `
+      <tbody>
+        <tr><td colspan="${vars.length + 5}" class="empty-state">Không tìm thấy bản ghi nào khớp với bộ lọc hiện tại.</td></tr>
+      </tbody>`;
+
+    wrapper.innerHTML = `<table class="data-table">${thead}${tbody}</table>`;
+    $('dataTableFooter').innerHTML = `
+      <span>Hiển thị <strong>${filtered.length}</strong> / ${records.length} bản ghi</span>
+      <span>Mẹo: Chuyển giữa <strong>Nhãn chữ</strong> và <strong>Mã số SPSS</strong> ở thanh công cụ phía trên.</span>`;
+  }
+
+  async function deleteRecordIds(ids) {
+    const study = getActiveStudy();
+    if (!study || !ids.length) return;
+    try {
+      if (isCloud()) {
+        const res = await cloud.deleteCloudRecords({
+          studyCode: appState.cloudSession.studyCode,
+          pin: appState.cloudSession.pin,
+          recordIds: ids,
+          authorName: appState.cloudSession.authorName
+        });
+        const idSet = new Set(ids);
+        study.records = study.records.filter(r => !idSet.has(r.id));
+        appState.cloudTotalRecords = res.totalRecords;
+        appState.cloudNextRecordCode = res.nextRecordCode;
+        toast(`Đã xóa ${res.deletedCount} bản ghi trên Cloud.`, 'success');
+      } else {
+        const idSet = new Set(ids);
+        study.records = study.records.filter(r => !idSet.has(r.id));
+        persistLocal();
+        toast(`Đã xóa ${ids.length} bản ghi.`, 'success');
+      }
+      ids.forEach(id => appState.selectedRecordIds.delete(id));
+      renderTableView();
+    } catch (err) {
+      toast('Lỗi xóa bản ghi: ' + err.message, 'error');
+    }
+  }
+
+  /* ==========================================================================
+     VIEW 3: VARIABLE DESIGNER / CODEBOOK (ADMIN ONLY)
+     ========================================================================== */
+  function renderVariablesView() {
+    renderShell();
+    const study = getActiveStudy();
+    if (!study) return;
+    const vars = study.variables || [];
+    const wrapper = $('variablesTableWrapper');
+
+    if (!vars.length) {
+      wrapper.innerHTML = `
+        <div class="empty-state">
+          <h4>Chưa có biến số nào</h4>
+          <p>Nhấn <strong>+ Thêm biến số mới</strong> để xây dựng bộ câu hỏi riêng cho nghiên cứu này.</p>
+        </div>`;
+      return;
+    }
+
+    const rowsHtml = vars.map((v, idx) => {
+      const tInfo = ResData.VARIABLE_TYPES[v.type] || { short: v.type, badge: 'text' };
+      let detail = '';
+      if (v.type === 'number') {
+        const parts = [];
+        if (v.unit) parts.push(`Đơn vị: ${v.unit}`);
+        if (v.min !== undefined && v.min !== '' && v.min !== null) parts.push(`Min: ${v.min}`);
+        if (v.max !== undefined && v.max !== '' && v.max !== null) parts.push(`Max: ${v.max}`);
+        if (v.formula) parts.push(`Công thức: ${v.formula}`);
+        detail = parts.join(' • ') || 'Số tự do';
+      } else if (v.options && v.options.length) {
+        detail = v.options.map(o => `${o.code}=${o.label}`).join('; ');
+      } else {
+        detail = v.helpText || '—';
+      }
+
+      return `
+        <tr>
+          <td class="mono muted" style="width:42px;">${idx + 1}</td>
+          <td class="mono" style="font-weight:700; color:var(--primary);">${esc(v.code)}</td>
+          <td>
+            <div style="font-weight:600;">${esc(v.label)}</div>
+            <div class="muted" style="font-size:11.5px;">${esc(v.section || 'Thông tin chung')}</div>
+          </td>
+          <td><span class="type-badge tb-${tInfo.badge}">${esc(tInfo.short)}</span></td>
+          <td>${v.required ? '<span class="quality-badge q-incomplete">Bắt buộc</span>' : '<span class="muted">Tùy chọn</span>'}</td>
+          <td><div class="code-preview-list">${esc(detail)}</div></td>
+          <td style="text-align:right; white-space:nowrap;">
+            <button type="button" class="btn-icon" data-var-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="Di chuyển lên">&#8593;</button>
+            <button type="button" class="btn-icon" data-var-down="${idx}" ${idx === vars.length - 1 ? 'disabled' : ''} title="Di chuyển xuống">&#8595;</button>
+            <button type="button" class="btn-icon" data-var-edit="${esc(v.id)}" title="Chỉnh sửa">&#9998;</button>
+            <button type="button" class="btn-icon danger" data-var-del="${esc(v.id)}" title="Xóa biến">&#128465;</button>
+          </td>
+        </tr>`;
+    }).join('');
+
+    wrapper.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Mã biến (SPSS)</th>
+            <th>Nhãn biến &amp; Phân nhóm</th>
+            <th>Loại biến</th>
+            <th>Yêu cầu</th>
+            <th>Mã hóa giá trị / Ngưỡng hợp lệ</th>
+            <th style="text-align:right;">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>`;
+  }
+
+  async function syncStudyVariablesToBackend(newVariables, renameFrom, renameTo) {
+    const study = getActiveStudy();
+    if (isCloud()) {
+      const res = await cloud.updateCloudStudy({
+        studyCode: appState.cloudSession.studyCode,
+        adminPin: appState.cloudSession.pin,
+        variables: newVariables,
+        renameVarFrom: renameFrom,
+        renameVarTo: renameTo
+      });
+      study.variables = res.study.variables;
+      if (renameFrom && renameTo && renameFrom !== renameTo) {
+        (study.records || []).forEach(rec => {
+          if (rec.values && renameFrom in rec.values) {
+            rec.values[renameTo] = rec.values[renameFrom];
+            delete rec.values[renameFrom];
+          }
+        });
+      }
+    } else {
+      study.variables = newVariables;
+      if (renameFrom && renameTo && renameFrom !== renameTo) {
+        (study.records || []).forEach(rec => {
+          if (rec.values && renameFrom in rec.values) {
+            rec.values[renameTo] = rec.values[renameFrom];
+            delete rec.values[renameFrom];
+          }
+        });
+      }
+      persistLocal();
+    }
+  }
+
+  function openVariableModal(varId) {
+    const study = getActiveStudy();
+    const v = varId ? (study.variables || []).find(item => item.id === varId) : null;
+    appState.editingVarId = v ? v.id : null;
+    appState.varCodeManuallyEdited = !!v;
+
+    $('varModalTitle').textContent = v ? `Chỉnh sửa biến: ${v.code}` : 'Thêm biến số mới';
+    $('varLabel').value = v ? v.label : '';
+    $('varCode').value = v ? v.code : '';
+    $('varType').value = v ? v.type : 'number';
+    $('varSection').value = v ? (v.section || '') : (study.variables.length ? study.variables[study.variables.length - 1].section || 'Thông tin chung' : 'I. Thông tin chung');
+    $('varUnit').value = v ? (v.unit || '') : '';
+    $('varMin').value = (v && v.min !== undefined && v.min !== null) ? v.min : '';
+    $('varMax').value = (v && v.max !== undefined && v.max !== null) ? v.max : '';
+    $('varDecimals').value = (v && v.decimals !== undefined) ? v.decimals : 2;
+    $('varFormula').value = v ? (v.formula || '') : '';
+    $('varHelp').value = v ? (v.helpText || '') : '';
+    $('varRequired').checked = v ? !!v.required : false;
+
+    const opts = v && v.options && v.options.length
+      ? v.options
+      : [{ code: '1', label: 'Lựa chọn 1' }, { code: '2', label: 'Lựa chọn 2' }];
+    renderOptionEditorRows(opts);
+    toggleVariableTypePanels();
+    openModal('variableModalBackdrop');
+    setTimeout(() => $('varLabel').focus(), 40);
+  }
+
+  function toggleVariableTypePanels() {
+    const t = $('varType').value;
+    const isNum = t === 'number';
+    const hasOpts = t === 'single' || t === 'likert' || t === 'multi' || t === 'boolean';
+    $('varNumberSettings').classList.toggle('hidden', !isNum);
+    $('varOptionsSettings').classList.toggle('hidden', !hasOpts);
+
+    if (t === 'boolean' && !appState.editingVarId) {
+      renderOptionEditorRows([{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }]);
+    } else if (t === 'likert' && !appState.editingVarId && $('varOptionsList').children.length <= 2) {
+      renderOptionEditorRows([
+        { code: '1', label: 'Rất không đồng ý' },
+        { code: '2', label: 'Không đồng ý' },
+        { code: '3', label: 'Trung lập' },
+        { code: '4', label: 'Đồng ý' },
+        { code: '5', label: 'Rất đồng ý' }
+      ]);
+    }
+  }
+
+  function renderOptionEditorRows(options) {
+    const list = $('varOptionsList');
+    list.innerHTML = options.map(opt => `
+      <div class="option-editor-row">
+        <input type="text" class="input-control mono opt-code-input" value="${esc(opt.code)}" placeholder="Mã (1)" />
+        <input type="text" class="input-control opt-label-input" value="${esc(opt.label)}" placeholder="Nhãn hiển thị" />
+        <button type="button" class="btn-icon danger btn-remove-opt" title="Xóa lựa chọn" ${options.length <= 1 ? 'disabled' : ''}>&times;</button>
+      </div>`).join('');
+  }
+
+  async function saveVariableFromModal(e) {
+    e.preventDefault();
+    const study = getActiveStudy();
+    const label = $('varLabel').value.trim();
+    const code = ResData.slugifyVarCode($('varCode').value.trim() || label);
+    const type = $('varType').value;
+
+    if (!label) { toast('Vui lòng nhập Nhãn biến.', 'error'); return; }
+
+    const dup = (study.variables || []).find(v =>
+      v.code.toLowerCase() === code.toLowerCase() && v.id !== appState.editingVarId
+    );
+    if (dup) {
+      toast(`Mã biến "${code}" đã tồn tại. Vui lòng chọn mã khác.`, 'error');
+      $('varCode').focus();
+      return;
+    }
+
+    const varData = {
+      id: appState.editingVarId || ResData.uid('v'),
+      code,
+      label,
+      type,
+      section: $('varSection').value.trim() || 'Thông tin chung',
+      required: $('varRequired').checked,
+      helpText: $('varHelp').value.trim()
+    };
+
+    if (type === 'number') {
+      varData.unit = $('varUnit').value.trim();
+      varData.min = $('varMin').value !== '' ? Number($('varMin').value) : '';
+      varData.max = $('varMax').value !== '' ? Number($('varMax').value) : '';
+      varData.decimals = $('varDecimals').value !== '' ? parseInt($('varDecimals').value, 10) : 2;
+      varData.formula = $('varFormula').value.trim();
+    } else if (type === 'single' || type === 'likert' || type === 'multi' || type === 'boolean') {
+      const rows = Array.from($('varOptionsList').querySelectorAll('.option-editor-row'));
+      const opts = rows.map(row => ({
+        code: row.querySelector('.opt-code-input').value.trim(),
+        label: row.querySelector('.opt-label-input').value.trim()
+      })).filter(o => o.code !== '' || o.label !== '');
+
+      if (!opts.length) { toast('Vui lòng thêm ít nhất 1 lựa chọn mã hóa.', 'error'); return; }
+      varData.options = opts.map((o, idx) => ({
+        code: o.code || String(idx + 1),
+        label: o.label || ('Mức ' + (o.code || idx + 1))
+      }));
+    }
+
+    const nextVars = study.variables.map(v => ({ ...v }));
+    let renameFrom = null;
+    let renameTo = null;
+
+    if (appState.editingVarId) {
+      const idx = nextVars.findIndex(v => v.id === appState.editingVarId);
+      if (idx !== -1) {
+        if (nextVars[idx].code !== varData.code) {
+          renameFrom = nextVars[idx].code;
+          renameTo = varData.code;
+        }
+        nextVars[idx] = varData;
+      }
+    } else {
+      nextVars.push(varData);
+    }
+
+    $('btnSaveVariable').disabled = true;
+    try {
+      await syncStudyVariablesToBackend(nextVars, renameFrom, renameTo);
+      closeModal('variableModalBackdrop');
+      renderVariablesView();
+      toast(appState.editingVarId ? `Đã cập nhật biến ${varData.code}.` : `Đã thêm biến mới ${varData.code}.`, 'success');
+    } catch (err) {
+      toast('Lỗi lưu biến: ' + err.message, 'error');
+    } finally {
+      $('btnSaveVariable').disabled = false;
+    }
+  }
+
+  /* ==========================================================================
+     VIEW 4: DESCRIPTIVE STATISTICS (ADMIN ONLY)
+     ========================================================================== */
+  function renderStatsView() {
+    renderShell();
+    const study = getActiveStudy();
+    if (!study) return;
+    const summary = stats.computeStudySummary(study);
+
+    $('statsKpiGrid').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng cỡ mẫu (N)</div>
+        <div class="kpi-value">${summary.recordCount}</div>
+        <div class="kpi-sub">Bản ghi toàn nghiên cứu</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tỷ lệ hoàn thiện dữ liệu</div>
+        <div class="kpi-value" style="color:var(--primary);">${summary.completionRate}%</div>
+        <div class="kpi-sub">Trên tổng số ${summary.recordCount * summary.variableCount} ô dữ liệu</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng số biến số</div>
+        <div class="kpi-value">${summary.variableCount}</div>
+        <div class="kpi-sub">${summary.numericSummaries.length} định lượng/thang điểm • ${summary.categoricalSummaries.length} định tính</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Cần kiểm tra lại</div>
+        <div class="kpi-value" style="color:${(summary.incompleteRecords + summary.warningRecords) > 0 ? 'var(--warning)' : 'var(--success)'};">
+          ${summary.incompleteRecords + summary.warningRecords}
+        </div>
+        <div class="kpi-sub">${summary.incompleteRecords} thiếu bắt buộc • ${summary.warningRecords} cảnh báo ngưỡng</div>
+      </div>`;
+
+    const numWrap = $('numericStatsWrapper');
+    if (!summary.numericSummaries.length) {
+      numWrap.innerHTML = `<div class="empty-state">Không có biến định lượng hoặc thang điểm nào trong nghiên cứu này.</div>`;
+    } else {
+      numWrap.innerHTML = `
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Biến số</th>
+              <th class="num-cell" style="text-align:right;">N hợp lệ</th>
+              <th class="num-cell" style="text-align:right;">Thiếu</th>
+              <th class="num-cell" style="text-align:right;">Trung bình (Mean)</th>
+              <th class="num-cell" style="text-align:right;">Độ lệch chuẩn (SD)</th>
+              <th class="num-cell" style="text-align:right;">Trung vị (Median)</th>
+              <th class="num-cell" style="text-align:right;">Q1 – Q3 (IQR)</th>
+              <th class="num-cell" style="text-align:right;">Min – Max</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${summary.numericSummaries.map(item => {
+              const s = item.stats;
+              return `
+                <tr>
+                  <td>
+                    <strong>${esc(item.variable.label)}</strong>
+                    <span class="th-sub">${esc(item.variable.code)}${item.variable.unit ? ' (' + esc(item.variable.unit) + ')' : ''}</span>
+                  </td>
+                  <td class="num-cell">${s.n}</td>
+                  <td class="num-cell ${s.missing > 0 ? 'muted' : ''}">${s.missing}</td>
+                  <td class="num-cell" style="font-weight:700; color:var(--primary);">${stats.fmtNum(s.mean, 2)}</td>
+                  <td class="num-cell">${stats.fmtNum(s.sd, 2)}</td>
+                  <td class="num-cell">${stats.fmtNum(s.median, 2)}</td>
+                  <td class="num-cell">${s.q1 !== null ? `${stats.fmtNum(s.q1, 2)} – ${stats.fmtNum(s.q3, 2)}` : '—'}</td>
+                  <td class="num-cell">${s.min !== null ? `${s.min} – ${s.max}` : '—'}</td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    const catGrid = $('categoricalStatsGrid');
+    if (!summary.categoricalSummaries.length) {
+      catGrid.innerHTML = `<div class="muted">Không có biến định tính nào trong nghiên cứu này.</div>`;
+    } else {
+      catGrid.innerHTML = summary.categoricalSummaries.map(item => {
+        const st = item.stats;
+        const bars = st.items.map(opt => `
+          <div class="freq-row">
+            <div class="freq-row-head">
+              <span><code>${esc(opt.code)}</code> ${esc(opt.label)}</span>
+              <strong>${opt.count} <span class="muted">(${opt.pct.toFixed(1)}%)</span></strong>
+            </div>
+            <div class="freq-bar-track">
+              <div class="freq-bar-fill" style="width:${Math.min(100, opt.pct).toFixed(1)}%"></div>
+            </div>
+          </div>`).join('');
+
+        return `
+          <div class="cat-stat-box">
+            <div class="cat-stat-title">${esc(item.variable.label)}</div>
+            <div class="cat-stat-meta"><code>${esc(item.variable.code)}</code> • Hợp lệ: ${st.validN} • Khuyết: ${st.missing}</div>
+            ${bars}
+          </div>`;
+      }).join('');
+    }
+  }
+
+  /* ==========================================================================
+     VIEW 5: EXPORT EXCEL & BACKUP (ADMIN ONLY)
+     ========================================================================== */
+  function getExportOptionsFromUI() {
+    const formatRadio = document.querySelector('input[name="exportFormat"]:checked');
+    return {
+      filename: $('exportFilename').value.trim(),
+      formatMode: formatRadio ? formatRadio.value : 'both',
+      includeCodebook: $('optIncludeCodebook').checked,
+      includeStats: $('optIncludeStats').checked,
+      expandMultiChoice: $('optExpandMulti').checked,
+      includeMetadata: $('optIncludeMeta').checked,
+      missingValue: $('optMissingValue').value
+    };
+  }
+
+  function renderExportView() {
+    renderShell();
+    const study = getActiveStudy();
+    if (!study) return;
+    const codePrefix = study.code ? ResData.slugifyVarCode(study.code) + '_' : '';
+    const defaultName = `${codePrefix}${ResData.slugifyVarCode(study.name)}_${new Date().toISOString().slice(0, 10)}`;
+    if (!$('exportFilename').dataset.studyKey || $('exportFilename').dataset.studyKey !== (study.id || study.code)) {
+      $('exportFilename').value = defaultName;
+      $('exportFilename').dataset.studyKey = study.id || study.code;
+    }
+    renderExportPreview();
+  }
+
+  function renderExportPreview() {
+    const study = getActiveStudy();
+    if (!study) return;
+    const opts = getExportOptionsFromUI();
+    const sheets = exporter.buildExportSheets(study, opts);
+
+    if (appState.previewSheetIdx >= sheets.length) appState.previewSheetIdx = 0;
+
+    $('previewSheetCount').textContent = `${sheets.length} sheet`;
+    $('previewSheetTabs').innerHTML = sheets.map((sh, i) => `
+      <button type="button" class="sheet-tab-btn${i === appState.previewSheetIdx ? ' active' : ''}" data-preview-sheet="${i}">
+        ${esc(sh.name)}
+      </button>`).join('');
+
+    const activeSheet = sheets[appState.previewSheetIdx];
+    const maxPreviewRows = 25;
+    const rows = activeSheet.rows.slice(0, maxPreviewRows);
+
+    const htmlRows = rows.map(row => {
+      if (row.length === 0) return `<tr><td colspan="12" style="height:12px; background:var(--surface-subtle);"></td></tr>`;
+      return `<tr>` + row.map(cell => {
+        const isObj = cell && typeof cell === 'object' && 'v' in cell;
+        const val = isObj ? cell.v : cell;
+        const st = isObj ? cell.s : 0;
+        if (st === 1) return `<th style="background:#0f766e; color:#fff; font-weight:700; white-space:nowrap;">${esc(val)}</th>`;
+        if (st === 5) return `<td style="background:#ccfbf1; color:#0f766e; font-weight:700;" colspan="1">${esc(val)}</td>`;
+        const isNum = typeof val === 'number';
+        return `<td class="${isNum ? 'num-cell' : ''}" style="${st === 6 || st === 7 ? 'font-weight:600;' : ''}">${esc(val)}</td>`;
+      }).join('') + `</tr>`;
+    }).join('');
+
+    $('previewTableWrapper').innerHTML = `<table class="data-table"><tbody>${htmlRows}</tbody></table>`;
+    $('previewFooterNote').textContent =
+      `Sheet "${activeSheet.name}": ${activeSheet.rows.length} dòng × ${(activeSheet.rows[0] || []).length} cột` +
+      (activeSheet.rows.length > maxPreviewRows ? ` (đang xem trước ${maxPreviewRows} dòng đầu tiên).` : ' (hiển thị toàn bộ).');
+  }
+
+  function triggerExcelExport(customOpts) {
+    const study = getActiveStudy();
+    if (!study) return;
+    const opts = customOpts || getExportOptionsFromUI();
+    const res = exporter.exportToExcel(study, opts);
+    const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+    toast(`Đã xuất file ${res.filename} (${res.sheetCount} sheets, ${kb} KB)!`, 'success');
+  }
+
+  /* ==========================================================================
+     STUDY SETTINGS MODAL
+     ========================================================================== */
+  function openEditStudyModal() {
+    const study = getActiveStudy();
+    if (!study || !isAdmin()) return;
+    $('editStudyName').value = study.name || '';
+    $('editStudyCode').value = study.code || '';
+    $('editStudyPrefix').value = study.idPrefix || 'NC';
+    $('editStudyDesc').value = study.description || '';
+    $('editNewEntryPin').value = '';
+    $('editNewAdminPin').value = '';
+    $('btnDeleteStudy').disabled = !isCloud() && appState.localData.studies.length <= 1;
+    openModal('editStudyModalBackdrop');
+  }
+
+  /* ==========================================================================
+     EVENT WIRING
+     ========================================================================== */
+  function bindEvents() {
+    // Sidebar navigation
+    document.querySelectorAll('.nav-item').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    $('btnMobileMenu').addEventListener('click', () => $('sidebar').classList.toggle('open'));
+
+    // Study Switcher
+    $('studySelect').addEventListener('change', async (e) => {
+      if (isCloud()) {
+        const idx = parseInt(e.target.value, 10);
+        const saved = cloud.loadSavedCloudStudies();
+        const target = saved[idx];
+        if (!target) return;
+        try {
+          await connectToCloudStudy({
+            studyCode: target.code,
+            pin: target.pin,
+            authorName: target.authorName
+          });
+        } catch (err) {
+          toast('Không thể mở nghiên cứu này: ' + err.message, 'error');
+          openCloudGate('join', target.code);
+        }
+      } else {
+        appState.localData.activeStudyId = e.target.value;
+        appState.selectedRecordIds.clear();
+        persistLocal();
+        resetEntryForm(false);
+        switchTab(appState.activeTab);
+        toast(`Đã chuyển sang nghiên cứu: ${getActiveStudy().name}`, 'success');
+      }
+    });
+
+    $('btnOpenGate').addEventListener('click', () => openCloudGate('join'));
+    $('btnSwitchAccount').addEventListener('click', () => openCloudGate('join'));
+    $('btnShareStudy').addEventListener('click', () => openShareModal(null));
+    $('btnTopShare').addEventListener('click', () => openShareModal(null));
+    $('btnEditStudy').addEventListener('click', openEditStudyModal);
+    $('btnSyncCloud').addEventListener('click', () => syncActiveCloudStudy(true));
+
+    // Topbar & Sidebar quick buttons
+    $('btnTopNewRecord').addEventListener('click', () => { resetEntryForm(false); switchTab('entry'); });
+    $('btnTopExport').addEventListener('click', () => switchTab('export'));
+    $('btnSidebarQuickExport').addEventListener('click', () => {
+      triggerExcelExport({
+        formatMode: 'both',
+        includeCodebook: true,
+        includeStats: true,
+        expandMultiChoice: true,
+        includeMetadata: true,
+        missingValue: 'blank'
+      });
+    });
+    $('btnStatsExportExcel').addEventListener('click', () => switchTab('export'));
+
+    /* ----- Cloud Access Gate Events ----- */
+    document.querySelectorAll('.gate-tab').forEach(btn => {
+      btn.addEventListener('click', () => setGateTab(btn.dataset.gateTab));
+    });
+
+    $('savedCloudStudiesList').addEventListener('click', async (e) => {
+      const rmBtn = e.target.closest('[data-remove-saved]');
+      if (rmBtn) {
+        e.stopPropagation();
+        const idx = parseInt(rmBtn.dataset.removeSaved, 10);
+        const saved = cloud.loadSavedCloudStudies();
+        if (saved[idx]) {
+          cloud.removeCloudStudyShortcut(saved[idx].code, saved[idx].role);
+          openCloudGate('join');
+        }
+        return;
+      }
+      const itemEl = e.target.closest('[data-saved-idx]');
+      if (!itemEl) return;
+      const idx = parseInt(itemEl.dataset.savedIdx, 10);
+      const saved = cloud.loadSavedCloudStudies();
+      const target = saved[idx];
+      if (!target) return;
+      try {
+        await connectToCloudStudy({
+          studyCode: target.code,
+          pin: target.pin,
+          authorName: target.authorName
+        });
+        closeModal('cloudGateBackdrop');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('btnFillDemoAdmin').addEventListener('click', () => {
+      $('joinStudyCode').value = 'NC-THA-2026';
+      $('joinAuthorName').value = 'TS. Nguyễn Minh Anh';
+      $('joinStudyPin').value = 'ADMIN2026';
+    });
+    $('btnFillDemoCollab').addEventListener('click', () => {
+      $('joinStudyCode').value = 'NC-THA-2026';
+      $('joinAuthorName').value = 'BS. Trần Lan';
+      $('joinStudyPin').value = 'NHAP2026';
+    });
+
+    $('joinStudyForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const studyCode = $('joinStudyCode').value.trim();
+      const authorName = $('joinAuthorName').value.trim();
+      const pin = $('joinStudyPin').value.trim();
+      if (!studyCode || !authorName || !pin) {
+        toast('Vui lòng điền đầy đủ Mã nghiên cứu, Họ tên và Mã truy cập.', 'error');
+        return;
+      }
+      $('btnJoinSubmit').disabled = true;
+      $('btnJoinSubmit').textContent = 'Đang xác thực...';
+      try {
+        await connectToCloudStudy({ studyCode, pin, authorName });
+        closeModal('cloudGateBackdrop');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        $('btnJoinSubmit').disabled = false;
+        $('btnJoinSubmit').textContent = 'Mở nghiên cứu';
+      }
+    });
+
+    $('btnSwitchToLocalMode').addEventListener('click', () => {
+      appState.mode = 'local';
+      appState.localData = storage.loadState();
+      closeModal('cloudGateBackdrop');
+      resetEntryForm(false);
+      renderShell();
+      switchTab('entry');
+      toast('Đang dùng chế độ Cục bộ (Offline trên trình duyệt này).', 'success');
+    });
+
+    // Create Cloud Study Form
+    $('templateGrid').addEventListener('click', (e) => {
+      const card = e.target.closest('.template-card');
+      if (!card) return;
+      appState.selectedTemplateKey = card.dataset.tpl;
+      $('templateGrid').querySelectorAll('.template-card').forEach(c => c.classList.toggle('selected', c === card));
+      const tpl = ResData.templates[appState.selectedTemplateKey];
+      if (tpl) {
+        const sample = tpl.create();
+        $('newStudyPrefix').value = sample.idPrefix || 'NC';
+      }
+    });
+
+    $('newStudyName').addEventListener('input', (e) => {
+      if (!$('newStudyCode').dataset.touched) {
+        const slug = ResData.slugifyVarCode(e.target.value).replace(/_/g, '-').toUpperCase().slice(0, 20);
+        $('newStudyCode').value = slug ? `${slug}-${new Date().getFullYear()}` : '';
+      }
+    });
+    $('newStudyCode').addEventListener('input', () => { $('newStudyCode').dataset.touched = '1'; });
+
+    $('createCloudStudyForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('newStudyName').value.trim();
+      const code = $('newStudyCode').value.trim();
+      const creatorName = $('newStudyCreator').value.trim();
+      const idPrefix = $('newStudyPrefix').value.trim() || 'NC';
+      const adminPin = $('newAdminPin').value.trim();
+      const entryPin = $('newEntryPin').value.trim();
+      const description = $('newStudyDesc').value.trim();
+
+      if (adminPin === entryPin) {
+        toast('Mã Quản trị và Mã Cộng tác viên phải khác nhau.', 'error');
+        return;
+      }
+
+      const tpl = ResData.templates[appState.selectedTemplateKey] || ResData.templates.blank;
+      const built = tpl.create(name);
+
+      $('btnCreateCloudSubmit').disabled = true;
+      $('btnCreateCloudSubmit').textContent = 'Đang khởi tạo trên Supabase...';
+      try {
+        const created = await cloud.createCloudStudy({
+          name,
+          code,
+          description: description || built.description,
+          idPrefix,
+          variables: built.variables,
+          adminPin,
+          entryPin,
+          creatorName,
+          initialRecords: [] // Fresh clean study
+        });
+
+        await connectToCloudStudy({
+          studyCode: created.study.code,
+          pin: adminPin,
+          authorName: creatorName,
+          silent: true
+        });
+        closeModal('cloudGateBackdrop');
+        $('createCloudStudyForm').reset();
+        delete $('newStudyCode').dataset.touched;
+        toast(`Đã tạo nghiên cứu "${created.study.name}" (${created.study.code}) trên Cloud!`, 'success');
+        openShareModal({ adminPin, entryPin });
+      } catch (err) {
+        toast('Lỗi tạo nghiên cứu: ' + err.message, 'error');
+      } finally {
+        $('btnCreateCloudSubmit').disabled = false;
+        $('btnCreateCloudSubmit').textContent = 'Tạo nghiên cứu trên Cloud';
+      }
+    });
+
+    /* ----- Share Modal Events ----- */
+    $('btnCopyShareCode').addEventListener('click', () => copyText($('shareCodeInput').value, 'Đã sao chép Mã nghiên cứu.'));
+    $('btnCopyShareUrl').addEventListener('click', () => copyText($('shareUrlInput').value, 'Đã sao chép đường dẫn nghiên cứu.'));
+    $('btnCopyInviteMessage').addEventListener('click', () => {
+      const study = getActiveStudy();
+      const url = $('shareUrlInput').value;
+      const pinNote = appState.lastCreatedPins && !$('shareNewPinsBox').classList.contains('hidden')
+        ? appState.lastCreatedPins.entryPin
+        : '<Nhập Mã Cộng tác viên của nghiên cứu>';
+      const msg = [
+        `Mời bạn tham gia nhập dữ liệu nghiên cứu: "${study.name}"`,
+        `• Link nhập liệu: ${url}`,
+        `• Mã nghiên cứu: ${study.code}`,
+        `• Mã Cộng tác viên: ${pinNote}`,
+        `Hướng dẫn: Mở link, điền Họ tên của bạn và Mã Cộng tác viên để bắt đầu nhập phiếu.`
+      ].join('\n');
+      copyText(msg, 'Đã sao chép lời mời gửi Zalo/Email!');
+    });
+
+    /* ----- Data Entry Form Events ----- */
+    const entryContainer = $('entrySectionsContainer');
+    entryContainer.addEventListener('input', (e) => {
+      const varCode = e.target.dataset.var;
+      if (!varCode) return;
+      appState.draftValues[varCode] = e.target.value;
+      const v = (getActiveStudy().variables || []).find(item => item.code === varCode);
+      if (v) checkLiveSingleValidation(v);
+      recomputeFormulas(varCode);
+      updateEntryProgress();
+    });
+
+    entryContainer.addEventListener('change', (e) => {
+      if (e.target.type === 'radio' && e.target.dataset.var) {
+        const varCode = e.target.dataset.var;
+        appState.draftValues[varCode] = e.target.value;
+        const group = e.target.closest('.choice-pills');
+        if (group) group.querySelectorAll('.choice-pill').forEach(p => p.classList.toggle('selected', p.querySelector('input').checked));
+        const v = (getActiveStudy().variables || []).find(item => item.code === varCode);
+        if (v) checkLiveSingleValidation(v);
+        updateEntryProgress();
+      }
+      if (e.target.type === 'checkbox' && e.target.dataset.multiVar) {
+        const varCode = e.target.dataset.multiVar;
+        const group = e.target.closest('.multi-choices');
+        appState.draftValues[varCode] = Array.from(group.querySelectorAll('input:checked')).map(i => i.value);
+        e.target.closest('.multi-chip').classList.toggle('selected', e.target.checked);
+        updateEntryProgress();
+      }
+    });
+
+    entryContainer.addEventListener('click', (e) => {
+      const likertBtn = e.target.closest('[data-likert-var]');
+      if (likertBtn) {
+        const varCode = likertBtn.dataset.likertVar;
+        const val = likertBtn.dataset.val;
+        appState.draftValues[varCode] = appState.draftValues[varCode] === val ? '' : val;
+        likertBtn.closest('.likert-scale').querySelectorAll('.likert-btn').forEach(b => {
+          b.classList.toggle('selected', b.dataset.val === appState.draftValues[varCode]);
+        });
+        const v = (getActiveStudy().variables || []).find(item => item.code === varCode);
+        if (v) checkLiveSingleValidation(v);
+        updateEntryProgress();
+        return;
+      }
+      const todayBtn = e.target.closest('[data-set-today]');
+      if (todayBtn) {
+        const varCode = todayBtn.dataset.setToday;
+        const today = new Date().toISOString().slice(0, 10);
+        appState.draftValues[varCode] = today;
+        const inp = $('fld_' + varCode);
+        if (inp) inp.value = today;
+        updateEntryProgress();
+      }
+    });
+
+    $('entryForm').addEventListener('submit', (e) => { e.preventDefault(); saveCurrentEntry(false); });
+    $('btnSaveAndTable').addEventListener('click', () => saveCurrentEntry(true));
+    $('btnClearForm').addEventListener('click', () => { resetEntryForm(false); toast('Đã xóa trắng biểu mẫu.', 'success'); });
+    $('btnCancelEdit').addEventListener('click', () => { resetEntryForm(false); toast('Đã hủy chỉnh sửa.', 'success'); });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && appState.activeTab === 'entry') {
+        if (document.querySelectorAll('.modal-backdrop:not(.hidden)').length === 0) {
+          e.preventDefault();
+          saveCurrentEntry(false);
+        }
+      }
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach(m => {
+          if (m.id === 'cloudGateBackdrop' && !getActiveStudy()) return;
+          m.classList.add('hidden');
+        });
+      }
+    });
+
+    $('recentRecordsList').addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-recent-edit]');
+      if (editBtn) { loadRecordForEditing(editBtn.dataset.recentEdit); return; }
+      const dupBtn = e.target.closest('[data-recent-dup]');
+      if (dupBtn) { duplicateRecord(dupBtn.dataset.recentDup); }
+    });
+
+    /* ----- Data Table Events ----- */
+    $('tableSearch').addEventListener('input', (e) => { appState.tableSearch = e.target.value; renderTableView(); });
+    $('tableQualityFilter').addEventListener('change', (e) => { appState.tableQualityFilter = e.target.value; renderTableView(); });
+    $('tableAuthorFilter').addEventListener('change', (e) => { appState.tableAuthorFilter = e.target.value; renderTableView(); });
+
+    $('displayModeControl').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      appState.tableDisplayMode = btn.dataset.mode;
+      $('displayModeControl').querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+      renderTableView();
+    });
+
+    $('btnTableImportCsv').addEventListener('click', () => $('fileImportCsv').click());
+
+    $('btnDeleteSelected').addEventListener('click', () => {
+      const ids = Array.from(appState.selectedRecordIds);
+      if (!ids.length) return;
+      if (!confirm(`Bạn có chắc muốn xóa ${ids.length} bản ghi đã chọn?`)) return;
+      deleteRecordIds(ids);
+    });
+
+    $('dataTableWrapper').addEventListener('click', (e) => {
+      const th = e.target.closest('th.sortable');
+      if (th) {
+        const col = th.dataset.sort;
+        if (appState.tableSortCol === col) appState.tableSortDir = appState.tableSortDir === 'asc' ? 'desc' : 'asc';
+        else { appState.tableSortCol = col; appState.tableSortDir = 'asc'; }
+        renderTableView();
+        return;
+      }
+      const editBtn = e.target.closest('[data-row-edit]');
+      if (editBtn) { loadRecordForEditing(editBtn.dataset.rowEdit); return; }
+      const dupBtn = e.target.closest('[data-row-dup]');
+      if (dupBtn) { duplicateRecord(dupBtn.dataset.rowDup); return; }
+      const delBtn = e.target.closest('[data-row-del]');
+      if (delBtn) {
+        const recId = delBtn.dataset.rowDel;
+        const rec = (getActiveStudy().records || []).find(r => r.id === recId);
+        if (!rec) return;
+        if (!confirm(`Xóa bản ghi "${rec.recordCode}"?`)) return;
+        deleteRecordIds([recId]);
+      }
+    });
+
+    $('dataTableWrapper').addEventListener('change', (e) => {
+      if (e.target.id === 'chkSelectAllRows') {
+        const checked = e.target.checked;
+        document.querySelectorAll('.row-select-chk').forEach(chk => {
+          if (checked) appState.selectedRecordIds.add(chk.dataset.recId);
+          else appState.selectedRecordIds.delete(chk.dataset.recId);
+        });
+        renderTableView();
+      } else if (e.target.classList.contains('row-select-chk')) {
+        const id = e.target.dataset.recId;
+        if (e.target.checked) appState.selectedRecordIds.add(id);
+        else appState.selectedRecordIds.delete(id);
+        $('selectedCount').textContent = appState.selectedRecordIds.size;
+        $('btnDeleteSelected').classList.toggle('hidden', appState.selectedRecordIds.size === 0);
+      }
+    });
+
+    /* ----- Variable Designer Events ----- */
+    $('btnAddVariable').addEventListener('click', () => openVariableModal(null));
+    $('variablesTableWrapper').addEventListener('click', async (e) => {
+      const study = getActiveStudy();
+      const upBtn = e.target.closest('[data-var-up]');
+      if (upBtn) {
+        const idx = parseInt(upBtn.dataset.varUp, 10);
+        if (idx > 0) {
+          const nextVars = study.variables.slice();
+          const tmp = nextVars[idx - 1]; nextVars[idx - 1] = nextVars[idx]; nextVars[idx] = tmp;
+          try { await syncStudyVariablesToBackend(nextVars); renderVariablesView(); } catch (err) { toast(err.message, 'error'); }
+        }
+        return;
+      }
+      const downBtn = e.target.closest('[data-var-down]');
+      if (downBtn) {
+        const idx = parseInt(downBtn.dataset.varDown, 10);
+        if (idx < study.variables.length - 1) {
+          const nextVars = study.variables.slice();
+          const tmp = nextVars[idx + 1]; nextVars[idx + 1] = nextVars[idx]; nextVars[idx] = tmp;
+          try { await syncStudyVariablesToBackend(nextVars); renderVariablesView(); } catch (err) { toast(err.message, 'error'); }
+        }
+        return;
+      }
+      const editBtn = e.target.closest('[data-var-edit]');
+      if (editBtn) { openVariableModal(editBtn.dataset.varEdit); return; }
+      const delBtn = e.target.closest('[data-var-del]');
+      if (delBtn) {
+        const vid = delBtn.dataset.varDel;
+        const v = study.variables.find(item => item.id === vid);
+        if (!v) return;
+        if (!confirm(`Xóa biến "${v.label} (${v.code})"?`)) return;
+        const nextVars = study.variables.filter(item => item.id !== vid);
+        try {
+          await syncStudyVariablesToBackend(nextVars);
+          renderVariablesView();
+          toast(`Đã xóa biến ${v.code}.`, 'success');
+        } catch (err) { toast(err.message, 'error'); }
+      }
+    });
+
+    $('varLabel').addEventListener('input', (e) => {
+      if (!appState.varCodeManuallyEdited) $('varCode').value = ResData.slugifyVarCode(e.target.value);
+    });
+    $('varCode').addEventListener('input', () => { appState.varCodeManuallyEdited = true; });
+    $('varType').addEventListener('change', toggleVariableTypePanels);
+    $('variableForm').addEventListener('submit', saveVariableFromModal);
+
+    $('btnAddOptionRow').addEventListener('click', () => {
+      const list = $('varOptionsList');
+      const nextCode = list.children.length + 1;
+      const row = document.createElement('div');
+      row.className = 'option-editor-row';
+      row.innerHTML = `
+        <input type="text" class="input-control mono opt-code-input" value="${nextCode}" placeholder="Mã" />
+        <input type="text" class="input-control opt-label-input" value="" placeholder="Nhãn hiển thị" />
+        <button type="button" class="btn-icon danger btn-remove-opt" title="Xóa lựa chọn">&times;</button>`;
+      list.appendChild(row);
+      list.querySelectorAll('.btn-remove-opt').forEach(b => (b.disabled = list.children.length <= 1));
+      row.querySelector('.opt-label-input').focus();
+    });
+
+    $('varOptionsList').addEventListener('click', (e) => {
+      const rmBtn = e.target.closest('.btn-remove-opt');
+      if (!rmBtn) return;
+      const list = $('varOptionsList');
+      if (list.children.length <= 1) return;
+      rmBtn.closest('.option-editor-row').remove();
+      list.querySelectorAll('.btn-remove-opt').forEach(b => (b.disabled = list.children.length <= 1));
+    });
+
+    $('btnPresetLikert5').addEventListener('click', () => {
+      renderOptionEditorRows([
+        { code: '1', label: 'Rất không đồng ý' },
+        { code: '2', label: 'Không đồng ý' },
+        { code: '3', label: 'Trung lập' },
+        { code: '4', label: 'Đồng ý' },
+        { code: '5', label: 'Rất đồng ý' }
+      ]);
+    });
+    $('btnPresetLikert7').addEventListener('click', () => {
+      renderOptionEditorRows([
+        { code: '1', label: 'Hoàn toàn không đồng ý' },
+        { code: '2', label: 'Không đồng ý' },
+        { code: '3', label: 'Hơi không đồng ý' },
+        { code: '4', label: 'Trung lập' },
+        { code: '5', label: 'Hơi đồng ý' },
+        { code: '6', label: 'Đồng ý' },
+        { code: '7', label: 'Hoàn toàn đồng ý' }
+      ]);
+    });
+
+    /* ----- Export & Backup Events ----- */
+    ['exportFormatRadios', 'optIncludeCodebook', 'optIncludeStats', 'optExpandMulti', 'optIncludeMeta', 'optMissingValue'].forEach(id => {
+      $(id).addEventListener('change', renderExportPreview);
+    });
+    $('previewSheetTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-preview-sheet]');
+      if (!btn) return;
+      appState.previewSheetIdx = parseInt(btn.dataset.previewSheet, 10);
+      renderExportPreview();
+    });
+
+    $('btnDownloadXlsx').addEventListener('click', () => triggerExcelExport());
+    $('btnDownloadCsvCoded').addEventListener('click', () => {
+      const file = exporter.exportToCSV(getActiveStudy(), 'coded', getExportOptionsFromUI());
+      toast(`Đã xuất file ${file}`, 'success');
+    });
+    $('btnDownloadCsvLabeled').addEventListener('click', () => {
+      const file = exporter.exportToCSV(getActiveStudy(), 'labeled', getExportOptionsFromUI());
+      toast(`Đã xuất file ${file}`, 'success');
+    });
+
+    $('btnBackupJson').addEventListener('click', () => {
+      storage.exportProjectJSON(getActiveStudy());
+      toast('Đã tải xuống file sao lưu dự án (.json).', 'success');
+    });
+    $('btnRestoreJson').addEventListener('click', () => $('fileRestoreJson').click());
+    $('fileRestoreJson').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          const importedStudy = parsed.study || parsed;
+          if (!importedStudy || !Array.isArray(importedStudy.variables)) throw new Error('File JSON không hợp lệ.');
+          importedStudy.id = ResData.uid('study');
+          importedStudy.name = (importedStudy.name || 'Nghiên cứu khôi phục') + ' (Khôi phục)';
+          appState.localData.studies.push(importedStudy);
+          appState.localData.activeStudyId = importedStudy.id;
+          persistLocal();
+          resetEntryForm(false);
+          switchTab('table');
+          toast(`Đã khôi phục "${importedStudy.name}".`, 'success');
+        } catch (err) { toast('Lỗi đọc JSON: ' + err.message, 'error'); }
+        e.target.value = '';
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+
+    $('btnImportCsv').addEventListener('click', () => $('fileImportCsv').click());
+    $('fileImportCsv').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const study = getActiveStudy();
+          const newRecs = exporter.importCSVIntoStudy(study, reader.result);
+          if (isCloud()) {
+            const res = await cloud.bulkImportCloudRecords({
+              studyCode: appState.cloudSession.studyCode,
+              pin: appState.cloudSession.pin,
+              records: newRecs.map(r => ({ recordCode: r.recordCode, values: r.values })),
+              authorName: appState.cloudSession.authorName
+            });
+            await syncActiveCloudStudy(false);
+            switchTab('table');
+            toast(`Đã nhập thành công ${res.importedCount} bản ghi từ CSV lên Cloud!`, 'success');
+          } else {
+            newRecs.forEach(r => (r.enteredBy = getCurrentAuthorName()));
+            study.records.push(...newRecs);
+            persistLocal();
+            renderShell();
+            switchTab('table');
+            toast(`Đã nhập thành công ${newRecs.length} bản ghi từ CSV!`, 'success');
+          }
+        } catch (err) { toast('Lỗi nhập CSV: ' + err.message, 'error'); }
+        e.target.value = '';
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+
+    /* ----- Edit Study Settings Events ----- */
+    $('editStudyForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const study = getActiveStudy();
+      const name = $('editStudyName').value.trim() || study.name;
+      const idPrefix = $('editStudyPrefix').value.trim() || 'NC';
+      const description = $('editStudyDesc').value.trim();
+
+      $('btnSaveStudySettings').disabled = true;
+      try {
+        if (isCloud()) {
+          const newEntryPin = $('editNewEntryPin').value.trim() || null;
+          const newAdminPin = $('editNewAdminPin').value.trim() || null;
+          const res = await cloud.updateCloudStudy({
+            studyCode: appState.cloudSession.studyCode,
+            adminPin: appState.cloudSession.pin,
+            name,
+            description,
+            idPrefix,
+            newEntryPin,
+            newAdminPin
+          });
+          study.name = res.study.name;
+          study.description = res.study.description;
+          study.idPrefix = res.study.idPrefix;
+          if (newAdminPin) {
+            appState.cloudSession.pin = newAdminPin;
+            cloud.saveActiveSession(appState.cloudSession);
+          }
+          cloud.saveCloudStudyShortcut({
+            code: study.code,
+            name: study.name,
+            role: 'admin',
+            authorName: appState.cloudSession.authorName,
+            pin: appState.cloudSession.pin
+          });
+        } else {
+          study.name = name;
+          study.idPrefix = idPrefix;
+          study.description = description;
+          persistLocal();
+        }
+        closeModal('editStudyModalBackdrop');
+        renderShell();
+        toast('Đã cập nhật thiết lập nghiên cứu.', 'success');
+      } catch (err) {
+        toast('Lỗi cập nhật: ' + err.message, 'error');
+      } finally {
+        $('btnSaveStudySettings').disabled = false;
+      }
+    });
+
+    $('btnDeleteStudy').addEventListener('click', async () => {
+      const study = getActiveStudy();
+      if (!study) return;
+      if (!confirm(`Xóa vĩnh viễn nghiên cứu "${study.name}" (${study.code}) cùng toàn bộ dữ liệu?`)) return;
+
+      try {
+        if (isCloud()) {
+          await cloud.deleteCloudStudy({
+            studyCode: appState.cloudSession.studyCode,
+            adminPin: appState.cloudSession.pin
+          });
+          cloud.removeCloudStudyShortcut(study.code);
+          cloud.saveActiveSession(null);
+          appState.cloudSession = null;
+          appState.cloudStudy = null;
+          closeModal('editStudyModalBackdrop');
+          renderShell();
+          toast('Đã xóa nghiên cứu trên Cloud.', 'success');
+          openCloudGate('join');
+        } else {
+          if (appState.localData.studies.length <= 1) return;
+          appState.localData.studies = appState.localData.studies.filter(s => s.id !== study.id);
+          appState.localData.activeStudyId = appState.localData.studies[0].id;
+          persistLocal();
+          closeModal('editStudyModalBackdrop');
+          resetEntryForm(false);
+          switchTab('entry');
+          toast('Đã xóa nghiên cứu.', 'success');
+        }
+      } catch (err) {
+        toast('Lỗi xóa nghiên cứu: ' + err.message, 'error');
+      }
+    });
+
+    // Generic modal close
+    document.querySelectorAll('[data-close]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.close === 'cloudGateBackdrop' && !getActiveStudy()) return;
+        closeModal(btn.dataset.close);
+      });
+    });
+    document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) {
+          if (backdrop.id === 'cloudGateBackdrop' && !getActiveStudy()) return;
+          backdrop.classList.add('hidden');
+        }
+      });
+    });
+  }
+
+  /* ---------- Bootstrap ---------- */
+  async function init() {
+    bindEvents();
+    const urlCode = cloud.getStudyCodeFromUrl();
+    const savedSession = cloud.loadActiveSession();
+
+    // If URL specifies a different study code than saved session, open gate prefilled for that study
+    if (urlCode && (!savedSession || savedSession.studyCode.toLowerCase() !== urlCode.toLowerCase())) {
+      renderShell();
+      openCloudGate('join', urlCode);
+      return;
+    }
+
+    // Try auto-resuming last active Cloud session
+    if (savedSession && savedSession.studyCode && savedSession.pin) {
+      try {
+        await connectToCloudStudy({
+          studyCode: savedSession.studyCode,
+          pin: savedSession.pin,
+          authorName: savedSession.authorName || 'Người dùng',
+          silent: true
+        });
+        return;
+      } catch (_) {
+        // Saved session expired or PIN changed -> fall through to gate
+      }
+    }
+
+    renderShell();
+    openCloudGate('join', urlCode || 'NC-THA-2026');
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})(window);
