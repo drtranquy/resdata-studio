@@ -1,15 +1,21 @@
 /* ==========================================================================
-   ResData Studio — Gemini AI Multimodal Parser (CRFs, Questionnaires & Lab Results)
-   Supports: PDF (including scanned!), Images (.jpg/.png/.webp), Word (.docx), Text
-   API key is stored ONLY locally in the user's browser (never sent to GitHub)
+   ResData Studio — Gemini AI Multimodal Parser
+   Supports TWO secure modes:
+   1. Shared Team AI via Supabase Edge Function (GEMINI_API_KEY kept secret on server!)
+   2. Optional Personal API Key (BYOK, stored locally in user's browser)
    ========================================================================== */
 (function (global) {
   'use strict';
 
   const ResData = (global.ResData = global.ResData || {});
-  const AI_CONFIG_KEY = 'resdata_gemini_ai_config_v1';
+  const AI_CONFIG_KEY = 'resdata_gemini_ai_config_v2';
+  const EDGE_FUNCTION_URL = 'https://lonszmhkwtewkuhsiulq.supabase.co/functions/v1/ai-research-parser';
+
+  let sharedServerConfigured = false;
+  let sharedServerChecked = false;
 
   const DEFAULT_CONFIG = {
+    provider: 'shared', // 'shared' | 'personal'
     apiKey: '',
     model: 'gemini-2.5-flash',
     enabled: true
@@ -17,10 +23,11 @@
 
   function loadConfig() {
     try {
-      const raw = global.localStorage.getItem(AI_CONFIG_KEY);
+      const raw = global.localStorage.getItem(AI_CONFIG_KEY) || global.localStorage.getItem('resdata_gemini_ai_config_v1');
       if (!raw) return { ...DEFAULT_CONFIG };
       const parsed = JSON.parse(raw);
       return {
+        provider: parsed.provider || (parsed.apiKey ? 'personal' : 'shared'),
         apiKey: String(parsed.apiKey || '').trim(),
         model: parsed.model || 'gemini-2.5-flash',
         enabled: parsed.enabled !== false
@@ -32,6 +39,7 @@
 
   function saveConfig(cfg) {
     const clean = {
+      provider: cfg.provider || 'shared',
       apiKey: String(cfg.apiKey || '').trim(),
       model: cfg.model || 'gemini-2.5-flash',
       enabled: cfg.enabled !== false
@@ -42,9 +50,42 @@
     return clean;
   }
 
-  function isReady() {
+  async function checkSharedServerStatus() {
+    try {
+      const res = await fetch(EDGE_FUNCTION_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'health' })
+      });
+      const data = await res.json().catch(() => null);
+      sharedServerConfigured = !!(res.ok && data && data.configured);
+      sharedServerChecked = true;
+      return sharedServerConfigured;
+    } catch (_) {
+      sharedServerConfigured = false;
+      sharedServerChecked = true;
+      return false;
+    }
+  }
+
+  function getStatus() {
     const cfg = loadConfig();
-    return !!(cfg.enabled && cfg.apiKey);
+    const usePersonal = cfg.provider === 'personal' && !!cfg.apiKey;
+    const useShared = cfg.provider === 'shared' && sharedServerConfigured;
+    // Fallback: if provider is 'shared' but server not configured yet, check if user has a personal key
+    const activeProvider = usePersonal ? 'personal' : (useShared ? 'shared' : (cfg.apiKey ? 'personal' : 'none'));
+    return {
+      ready: cfg.enabled && activeProvider !== 'none',
+      activeProvider, // 'shared' | 'personal' | 'none'
+      sharedServerConfigured,
+      sharedServerChecked,
+      model: cfg.model,
+      config: cfg
+    };
+  }
+
+  function isReady() {
+    return getStatus().ready;
   }
 
   function arrayBufferToBase64(buffer) {
@@ -75,9 +116,7 @@
         lines.push('');
         b.rows.forEach((row, rIdx) => {
           lines.push('| ' + row.map(c => String(c || '').replace(/\r?\n/g, ' ').replace(/\|/g, '/')).join(' | ') + ' |');
-          if (rIdx === 0) {
-            lines.push('| ' + row.map(() => '---').join(' | ') + ' |');
-          }
+          if (rIdx === 0) lines.push('| ' + row.map(() => '---').join(' | ') + ' |');
         });
         lines.push('');
       }
@@ -92,8 +131,8 @@
     if (file) {
       const multimodalMime = getImageOrPdfMime(file.name, file.type);
       if (multimodalMime) {
-        if (file.size > 18 * 1024 * 1024) {
-          throw new Error('File PDF/Ảnh vượt quá 18 MB. Hãy nén nhỏ hơn hoặc tách trang trước khi gửi AI.');
+        if (file.size > 15 * 1024 * 1024) {
+          throw new Error('File PDF/Ảnh vượt quá 15 MB. Hãy nén nhỏ hơn hoặc tách trang trước khi gửi AI.');
         }
         const buf = await file.arrayBuffer();
         parts.push({
@@ -139,35 +178,46 @@
     throw new Error('Không có file hoặc văn bản để phân tích.');
   }
 
-  async function callGeminiJson(parts, promptText, customConfig) {
-    const cfg = customConfig || loadConfig();
-    if (!cfg.apiKey) {
-      throw new Error('Chưa nhập Gemini API Key. Hãy bấm "Cấu hình AI (Gemini)" để dán API key miễn phí.');
+  async function callSharedEdgeFunction({ action, parts, prompt, model, authContext }) {
+    let res;
+    try {
+      res = await fetch(EDGE_FUNCTION_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          model: model || 'gemini-2.5-flash',
+          studyCode: (authContext && authContext.studyCode) || '',
+          pin: (authContext && authContext.pin) || '',
+          parts: parts || [],
+          prompt: prompt || ''
+        })
+      });
+    } catch (_) {
+      throw new Error('Không thể kết nối tới Supabase Edge Function AI. Vui lòng kiểm tra kết nối mạng.');
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
-    const body = {
-      contents: [
-        {
-          role: 'user',
-          parts: [...parts, { text: promptText }]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        response_mime_type: 'application/json'
-      }
-    };
+    const payload = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error((payload && payload.error) || `Lỗi máy chủ AI (${res.status})`);
+    }
+    return payload.data || payload;
+  }
 
+  async function callDirectGeminiJson(parts, promptText, apiKey, model) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-2.5-flash')}:generateContent`;
     let res;
     try {
       res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-goog-api-key': cfg.apiKey
+          'x-goog-api-key': apiKey
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [...parts, { text: promptText }] }],
+          generationConfig: { temperature: 0.1, response_mime_type: 'application/json' }
+        })
       });
     } catch (_) {
       throw new Error('Không thể kết nối tới Gemini API. Vui lòng kiểm tra kết nối mạng.');
@@ -176,12 +226,8 @@
     const payload = await res.json().catch(() => null);
     if (!res.ok) {
       const apiMsg = payload && payload.error && payload.error.message ? payload.error.message : `HTTP ${res.status}`;
-      if (res.status === 400 || res.status === 403) {
-        throw new Error(`Gemini API Key không hợp lệ hoặc bị giới hạn (${apiMsg}).`);
-      }
-      if (res.status === 429) {
-        throw new Error('Đã chạm giới hạn lượt gọi miễn phí/phút của Gemini. Đợi 20–30 giây rồi thử lại nhé.');
-      }
+      if (res.status === 400 || res.status === 403) throw new Error(`Gemini API Key không hợp lệ (${apiMsg}).`);
+      if (res.status === 429) throw new Error('Đã chạm giới hạn lượt gọi miễn phí/phút của Gemini. Đợi 20–30 giây rồi thử lại nhé.');
       throw new Error('Lỗi Gemini API: ' + apiMsg);
     }
 
@@ -189,55 +235,61 @@
     const textOut = candidate && candidate.content && candidate.content.parts
       ? candidate.content.parts.map(p => p.text || '').join('')
       : '';
-
-    if (!textOut) {
-      throw new Error('AI không trả về dữ liệu JSON hợp lệ. Hãy thử lại.');
-    }
+    if (!textOut) throw new Error('AI không trả về dữ liệu JSON hợp lệ.');
 
     try {
-      const cleaned = textOut.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-      return JSON.parse(cleaned);
+      return JSON.parse(textOut.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim());
     } catch (_) {
-      throw new Error('Không phân tích được phản hồi JSON từ AI. Vui lòng thử lại.');
+      throw new Error('Không phân tích được phản hồi JSON từ AI.');
     }
   }
 
-  async function testConnection(apiKey, model) {
-    const res = await callGeminiJson(
+  async function runAiRequest({ action, parts, prompt, authContext }) {
+    const st = getStatus();
+    if (!st.ready) {
+      throw new Error('Chưa sẵn sàng AI. Hãy thêm GEMINI_API_KEY vào Supabase Secret (dùng chung) hoặc nhập API Key cá nhân.');
+    }
+    if (st.activeProvider === 'shared') {
+      return callSharedEdgeFunction({ action, parts, prompt, model: st.model, authContext });
+    }
+    return callDirectGeminiJson(parts, prompt, st.config.apiKey, st.model);
+  }
+
+  async function testConnection({ provider, apiKey, model, authContext }) {
+    if (provider === 'shared') {
+      const res = await callSharedEdgeFunction({ action: 'test', model, authContext });
+      sharedServerConfigured = true;
+      return !!(res && res.ok);
+    }
+    const res = await callDirectGeminiJson(
       [],
-      'Trả về JSON đúng dạng {"ok": true, "message": "Kết nối Gemini thành công"}',
-      { apiKey: apiKey.trim(), model: model || 'gemini-2.5-flash', enabled: true }
+      'Trả về JSON đúng dạng {"ok": true}',
+      (apiKey || '').trim(),
+      model || 'gemini-2.5-flash'
     );
     return !!(res && res.ok);
   }
 
   /* ---------- 1. AI: Bệnh án nghiên cứu / Phiếu thu thập -> Bảng biến số ---------- */
-  async function extractVariablesWithAI({ file, rawText }) {
+  async function extractVariablesWithAI({ file, rawText, authContext }) {
     const { parts, rawText: extractedText } = await buildPartsFromInput({ file, rawText });
 
     const prompt = `Bạn là chuyên gia thiết kế cơ sở dữ liệu nghiên cứu y sinh và khoa học xã hội (SPSS / REDCap).
-Hãy đọc thật kỹ tài liệu "Bệnh án nghiên cứu" hoặc "Phiếu thu thập số liệu" được cung cấp (bao gồm cả bảng biểu, hộp chọn □/☐, câu hỏi nhánh "Nếu có, ghi rõ...", thang đo Likert, các chỉ số lâm sàng và cận lâm sàng) và trích xuất TOÀN BỘ danh sách biến số theo đúng thứ tự xuất hiện.
+Hãy đọc thật kỹ tài liệu "Bệnh án nghiên cứu" hoặc "Phiếu thu thập số liệu" được cung cấp (bao gồm bảng biểu, ô ghép, hộp chọn □/☐, câu hỏi nhánh "Nếu có, ghi rõ...", thang đo Likert, các chỉ số lâm sàng và cận lâm sàng) và trích xuất TOÀN BỘ danh sách biến số theo đúng thứ tự xuất hiện.
 
 QUY TẮC BẮT BUỘC:
 1. Bỏ qua tiêu đề quốc hiệu, tên bệnh viện/trường, lời cảm ơn, hướng dẫn chung, và bỏ qua cột STT / Mã bệnh án (vì hệ thống đã có sẵn cột Ma_Ban_Ghi riêng).
 2. Giữ nguyên phân nhóm phần mục vào trường "section" (VD: "I. Thông tin hành chính", "II. Lâm sàng", "III. Cận lâm sàng").
 3. "code": Mã biến chuẩn SPSS/Excel ngắn gọn, không dấu, chỉ gồm chữ cái Latinh, số và dấu gạch dưới (VD: "Tuoi", "Gioi_Tinh", "HA_TamThu", "Glucose_Doi", "Benh_Kem_Theo"). Không trùng lặp.
 4. "label": Nhãn câu hỏi/chỉ số tiếng Việt đầy đủ, rõ ràng, dễ hiểu khi nhập liệu.
-5. "type": Chọn CHÍNH XÁC 1 trong 8 giá trị:
-   - "number": biến định lượng, chỉ số đo lường, xét nghiệm, tuổi, chiều cao, cân nặng, điểm số
-   - "single": chọn 1 đáp án (từ 2 lựa chọn trở lên không phải Có/Không)
-   - "boolean": câu hỏi Có/Không, Đạt/Không đạt, Dương tính/Âm tính (luôn mã hóa [{"code":"0","label":"Không"},{"code":"1","label":"Có"}])
-   - "multi": câu hỏi cho phép chọn nhiều đáp án (VD: bệnh kèm theo, triệu chứng, nguồn thông tin)
-   - "likert": câu hỏi thang đo mức độ 1-5 hoặc 1-7
-   - "date": ngày tháng năm (ngày sinh, ngày nhập viện, ngày khám, ngày xét nghiệm)
-   - "text": văn bản ngắn (họ tên, nghề nghiệp khác, chẩn đoán)
-   - "textarea": ghi chú dài, nhận xét, đề xuất
-6. Với "number": trích xuất đúng "unit" (VD: "mmHg", "mmol/L", "kg", "cm", "%", "tuổi") và gợi ý "min", "max" lâm sàng hợp lý nếu rõ ràng (hoặc để null nếu không chắc).
+5. "type": Chọn CHÍNH XÁC 1 trong 8 giá trị: "number", "single", "boolean", "multi", "likert", "date", "text", "textarea".
+   - "boolean": câu hỏi Có/Không, Đạt/Không đạt, Dương tính/Âm tính (luôn mã hóa [{"code":"0","label":"Không"},{"code":"1","label":"Có"}]).
+6. Với "number": trích xuất đúng "unit" (VD: "mmHg", "mmol/L", "kg", "cm", "%", "tuổi") và gợi ý "min", "max" lâm sàng hợp lý nếu rõ ràng (hoặc null nếu không chắc).
 7. Với "date": đặt "noFutureDate": true nếu là ngày sinh/ngày khám/ngày nhập viện.
-8. Với "single", "multi", "likert", "boolean": trích xuất đầy đủ mảng "options": [{"code":"1","label":"..."}, ...]. Nếu đề bài có mã hóa sẵn (0, 1, 2...) thì giữ nguyên mã đó.
+8. Với "single", "multi", "likert", "boolean": trích xuất đầy đủ mảng "options": [{"code":"1","label":"..."}, ...]. Nếu tài liệu đã đánh số mã hóa (0, 1, 2...) thì giữ nguyên mã đó.
 9. Nếu một bảng có nhiều chỉ số xét nghiệm hoặc nhiều câu hỏi Likert, tạo MỖI DÒNG là 1 biến riêng biệt.
 
-Trả về DUY NHẤT JSON đúng cấu trúc sau:
+Trả về DUY NHẤT JSON đúng cấu trúc:
 {
   "variables": [
     {
@@ -256,7 +308,7 @@ Trả về DUY NHẤT JSON đúng cấu trúc sau:
   ]
 }`;
 
-    const json = await callGeminiJson(parts, prompt);
+    const json = await runAiRequest({ action: 'extract_crf', parts, prompt, authContext });
     const rawList = Array.isArray(json.variables) ? json.variables : (Array.isArray(json) ? json : []);
     const allowedTypes = new Set(['number', 'single', 'likert', 'multi', 'boolean', 'date', 'text', 'textarea']);
     const usedCodes = new Set();
@@ -311,7 +363,7 @@ Trả về DUY NHẤT JSON đúng cấu trúc sau:
   }
 
   /* ---------- 2. AI: File Kết quả (PDF/Ảnh/Word/Excel) -> Bản ghi khớp bộ biến ---------- */
-  async function extractRecordsWithAI({ file, rawText, study }) {
+  async function extractRecordsWithAI({ file, rawText, study, authContext }) {
     const { parts, rawText: extractedText } = await buildPartsFromInput({ file, rawText });
     const vars = (study && study.variables) || [];
 
@@ -332,45 +384,35 @@ QUY TẮC TRÍCH XUẤT:
 1. Nếu tài liệu là 1 phiếu kết quả của 1 đối tượng → trả về mảng "records" gồm 1 phần tử. Nếu là bảng nhiều đối tượng → trả về đầy đủ tất cả các dòng.
 2. "recordCode": Trích xuất mã bệnh nhân / mã phiếu / ID nếu có trong tài liệu (nếu không có thì để "").
 3. "values": Object ánh xạ đúng theo "code" trong bộ biến số ở trên:
-   - Biến "number": chỉ ghi giá trị SỐ thuần (VD: 145, 6.4), tự loại bỏ đơn vị và đổi dấu phẩy thập phân thành dấu chấm. Nếu không tìm thấy trong tài liệu thì bỏ qua key đó.
-   - Biến "date": chuyển về đúng chuẩn "YYYY-MM-DD" (VD: "2026-12-17").
-   - Biến "single", "boolean", "likert": ghi ĐÚNG "code" mã số trong danh sách "options" của biến đó (VD: nếu Nam là "1", Nữ là "2" thì ghi "1" hoặc "2"; Có/Không ghi "1" hoặc "0").
+   - Biến "number": chỉ ghi giá trị SỐ thuần (VD: 145, 6.4), tự loại bỏ đơn vị và đổi dấu phẩy thập phân thành dấu chấm.
+   - Biến "date": chuyển về chuẩn "YYYY-MM-DD".
+   - Biến "single", "boolean", "likert": ghi ĐÚNG "code" mã số trong danh sách "options" của biến đó.
    - Biến "multi": trả về mảng các "code" phù hợp (VD: ["1", "2"]).
    - KHÔNG tự bịa số liệu nếu tài liệu không đề cập.
 4. Nếu bộ biến số hiện có đang trống (0 biến), hãy tự trích xuất tất cả các cặp chỉ số/kết quả tìm thấy vào "values" với tên mã biến ngắn gọn không dấu.
 
-Trả về DUY NHẤT JSON đúng cấu trúc:
+Trả về DUY NHẤT JSON:
 {
   "records": [
     {
       "recordCode": "BN-001",
-      "values": {
-        "Tuoi": 54,
-        "Gioi_Tinh": "1"
-      }
+      "values": { "Tuoi": 54, "Gioi_Tinh": "1" }
     }
   ]
 }`;
 
-    const json = await callGeminiJson(parts, prompt);
+    const json = await runAiRequest({ action: 'extract_records', parts, prompt, authContext });
     const recs = Array.isArray(json.records) ? json.records : [];
-    if (!recs.length) {
-      throw new Error('AI không tìm thấy dòng dữ liệu kết quả nào trong tài liệu này.');
-    }
+    if (!recs.length) throw new Error('AI không tìm thấy dòng dữ liệu kết quả nào trong tài liệu này.');
 
-    // Build matrix [headers, ...rows] so it plugs seamlessly into the existing Smart Importer mapping & preview UI!
     const allKeys = [];
     const keySet = new Set();
-    const hasRecordCode = recs.some(r => r.recordCode && String(r.recordCode).trim() !== '');
-    if (hasRecordCode) allKeys.push('Ma_Ban_Ghi');
+    if (recs.some(r => r.recordCode && String(r.recordCode).trim() !== '')) allKeys.push('Ma_Ban_Ghi');
 
     recs.forEach(r => {
       if (r && r.values && typeof r.values === 'object') {
         Object.keys(r.values).forEach(k => {
-          if (!keySet.has(k)) {
-            keySet.add(k);
-            allKeys.push(k);
-          }
+          if (!keySet.has(k)) { keySet.add(k); allKeys.push(k); }
         });
       }
     });
@@ -385,8 +427,7 @@ Trả về DUY NHẤT JSON đúng cấu trúc:
         if (k === 'Ma_Ban_Ghi') return String(r.recordCode || '').trim();
         const val = r.values ? r.values[k] : '';
         if (val === null || val === undefined) return '';
-        if (Array.isArray(val)) return val.join(';');
-        return String(val);
+        return Array.isArray(val) ? val.join(';') : String(val);
       });
       matrix.push(row);
     });
@@ -400,8 +441,11 @@ Trả về DUY NHẤT JSON đúng cấu trúc:
   }
 
   ResData.ai = {
+    EDGE_FUNCTION_URL,
     loadConfig,
     saveConfig,
+    checkSharedServerStatus,
+    getStatus,
     isReady,
     testConnection,
     extractVariablesWithAI,

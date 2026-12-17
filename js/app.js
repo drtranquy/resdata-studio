@@ -140,29 +140,49 @@
   function openModal(backdropId) { $(backdropId).classList.remove('hidden'); }
   function closeModal(backdropId) { $(backdropId).classList.add('hidden'); }
 
+  function getAiAuthContext() {
+    if (isCloud() && appState.cloudSession) {
+      return { studyCode: appState.cloudSession.studyCode || '', pin: appState.cloudSession.pin || '' };
+    }
+    return { studyCode: '', pin: '' };
+  }
+
   function refreshAiIndicators() {
-    const ready = aiParser && aiParser.isReady();
-    const cfg = aiParser ? aiParser.loadConfig() : { model: 'gemini-2.5-flash' };
+    const st = aiParser ? aiParser.getStatus() : { ready: false, activeProvider: 'none', model: 'gemini-2.5-flash' };
     const dot = $('topbarAiDot');
-    if (dot) dot.classList.toggle('ready', ready);
+    if (dot) dot.classList.toggle('ready', st.ready);
 
     ['chkCrfUseAi', 'chkImportUseAi'].forEach(id => {
       const el = $(id);
-      if (el) el.checked = ready;
+      if (el) el.checked = st.ready;
     });
+    const label = st.ready
+      ? (st.activeProvider === 'shared' ? `✓ AI Dùng chung (${st.model})` : `✓ Key cá nhân (${st.model})`)
+      : 'Cài đặt AI';
     ['btnCrfConfigAi', 'btnImportConfigAi'].forEach(id => {
       const btn = $(id);
-      if (btn) btn.textContent = ready ? `✓ ${cfg.model}` : 'Cài API Key (Miễn phí)';
+      if (btn) btn.textContent = label;
     });
   }
 
+  function updateAiProviderUi() {
+    const prov = (document.querySelector('input[name="aiProviderMode"]:checked') || {}).value || 'shared';
+    $('aiPersonalKeyWrap').classList.toggle('hidden', prov !== 'personal');
+  }
+
   function openAiSettingsModal() {
-    const cfg = aiParser.loadConfig();
+    const st = aiParser.getStatus();
+    const cfg = st.config;
+    const radio = document.querySelector(`input[name="aiProviderMode"][value="${cfg.provider || 'shared'}"]`);
+    if (radio) radio.checked = true;
     $('aiApiKeyInput').value = cfg.apiKey || '';
     $('aiModelSelect').value = cfg.model || 'gemini-2.5-flash';
+    $('aiSharedStatusDesc').innerHTML = st.sharedServerConfigured
+      ? '<strong style="color:var(--success);">✓ Đã kích hoạt trên máy chủ Supabase</strong> — Cả nhóm dùng chung tự động, không cần nhập Key.'
+      : 'Máy chủ Supabase chưa có <code>GEMINI_API_KEY</code>. Trưởng nhóm chỉ cần thêm secret 1 lần trên Supabase Dashboard.';
     $('aiTestResultBox').textContent = '';
+    updateAiProviderUi();
     openModal('aiSettingsBackdrop');
-    setTimeout(() => $('aiApiKeyInput').focus(), 40);
   }
 
   function applyBodyModeClasses() {
@@ -2078,18 +2098,28 @@
       }
     });
 
+    document.querySelectorAll('input[name="aiProviderMode"]').forEach(r => r.addEventListener('change', updateAiProviderUi));
+
     $('btnTestAiKey').addEventListener('click', async () => {
+      const provider = (document.querySelector('input[name="aiProviderMode"]:checked') || {}).value || 'shared';
       const key = $('aiApiKeyInput').value.trim();
       const model = $('aiModelSelect').value;
       const box = $('aiTestResultBox');
-      if (!key) { box.style.color = 'var(--danger)'; box.textContent = '✕ Vui lòng dán Gemini API Key trước.'; return; }
+      if (provider === 'personal' && !key) {
+        box.style.color = 'var(--danger)';
+        box.textContent = '✕ Vui lòng dán Gemini API Key cá nhân trước.';
+        return;
+      }
       $('btnTestAiKey').disabled = true;
       box.style.color = 'var(--sky-dark)';
-      box.textContent = 'Đang kiểm tra kết nối tới Google Gemini...';
+      box.textContent = provider === 'shared'
+        ? 'Đang kiểm tra kết nối AI dùng chung qua Supabase Edge Function...'
+        : 'Đang kiểm tra kết nối trực tiếp tới Google Gemini...';
       try {
-        await aiParser.testConnection(key, model);
+        await aiParser.testConnection({ provider, apiKey: key, model, authContext: getAiAuthContext() });
         box.style.color = 'var(--success)';
         box.textContent = `✓ Kết nối thành công với ${model}! Bấm "Lưu cấu hình AI" để sử dụng.`;
+        refreshAiIndicators();
       } catch (err) {
         box.style.color = 'var(--danger)';
         box.textContent = '✕ ' + err.message;
@@ -2099,21 +2129,22 @@
     });
 
     $('btnClearAiKey').addEventListener('click', () => {
-      aiParser.saveConfig({ apiKey: '', model: 'gemini-2.5-flash', enabled: false });
+      aiParser.saveConfig({ provider: 'shared', apiKey: '', model: 'gemini-2.5-flash', enabled: true });
       $('aiApiKeyInput').value = '';
       refreshAiIndicators();
       closeModal('aiSettingsBackdrop');
-      toast('Đã xóa Gemini API Key khỏi trình duyệt này.', 'success');
+      toast('Đã xóa API Key cá nhân và chuyển về chế độ AI Dùng chung.', 'success');
     });
 
     $('aiSettingsForm').addEventListener('submit', (e) => {
       e.preventDefault();
+      const provider = (document.querySelector('input[name="aiProviderMode"]:checked') || {}).value || 'shared';
       const key = $('aiApiKeyInput').value.trim();
       const model = $('aiModelSelect').value;
-      aiParser.saveConfig({ apiKey: key, model, enabled: !!key });
+      aiParser.saveConfig({ provider, apiKey: key, model, enabled: true });
       refreshAiIndicators();
       closeModal('aiSettingsBackdrop');
-      toast(key ? `Đã lưu cấu hình AI (${model})!` : 'Đã tắt chế độ AI.', 'success');
+      toast(`Đã lưu cấu hình AI (${provider === 'shared' ? 'Dùng chung Supabase' : 'Key cá nhân'} — ${model})!`, 'success');
     });
 
     // Open Smart Importer buttons (everywhere!)
@@ -2336,7 +2367,7 @@
       }
       try {
         const parsed = useAi
-          ? await aiParser.extractRecordsWithAI({ file, study: getActiveStudy() })
+          ? await aiParser.extractRecordsWithAI({ file, study: getActiveStudy(), authContext: getAiAuthContext() })
           : await importer.parseUploadedFile(file);
         loadParsedImportData(parsed);
         toast(
@@ -2375,7 +2406,7 @@
       btn.textContent = useAi ? '✨ AI Gemini đang đọc...' : 'Đang phân tích...';
       try {
         const parsed = useAi
-          ? await aiParser.extractRecordsWithAI({ rawText: txt, study: getActiveStudy() })
+          ? await aiParser.extractRecordsWithAI({ rawText: txt, study: getActiveStudy(), authContext: getAiAuthContext() })
           : importer.parsePastedText(txt);
         loadParsedImportData(parsed);
         toast(`Đã phân tích ${parsed.sheets[0].matrix.length - 1} dòng dữ liệu.`, 'success');
@@ -2666,7 +2697,7 @@
       }
       try {
         const result = useAi
-          ? await aiParser.extractVariablesWithAI({ file })
+          ? await aiParser.extractVariablesWithAI({ file, authContext: getAiAuthContext() })
           : await crfParser.parseCrfFile(file);
         loadCrfExtractionResult(result);
         if (result.variables.length) {
@@ -2693,7 +2724,7 @@
       btn.textContent = useAi ? '✨ AI Gemini đang phân tích...' : 'Đang phân tích...';
       try {
         const result = useAi
-          ? await aiParser.extractVariablesWithAI({ rawText: text })
+          ? await aiParser.extractVariablesWithAI({ rawText: text, authContext: getAiAuthContext() })
           : crfParser.parseCrfText(text);
         loadCrfExtractionResult(result);
         if (result.variables.length) toast(`Đã nhận diện ${result.variables.length} biến số!`, 'success');
@@ -2972,6 +3003,7 @@
   async function init() {
     bindEvents();
     refreshAiIndicators();
+    aiParser.checkSharedServerStatus().then(() => refreshAiIndicators());
     const urlCode = cloud.getStudyCodeFromUrl();
     const savedSession = cloud.loadActiveSession();
 

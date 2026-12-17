@@ -1107,23 +1107,36 @@
       </div>
       <form id="aiSettingsForm">
         <div class="modal-body">
-          <div class="demo-box" style="margin-bottom:14px;">
-            <div class="demo-box-text">
-              <strong>Cách lấy Gemini API Key miễn phí (30 giây):</strong>
-              <span>1. Mở <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:var(--sky-dark); font-weight:700;">Google AI Studio (aistudio.google.com/apikey)</a> &rarr; đăng nhập Gmail.<br/>2. Bấm <strong>Create API key</strong> &rarr; sao chép và dán vào ô bên dưới.</span>
+          <div class="field-group">
+            <label>Nguồn xử lý AI</label>
+            <div class="radio-stack">
+              <label class="radio-card">
+                <input type="radio" name="aiProviderMode" value="shared" checked />
+                <div>
+                  <strong>&#9729; AI Dùng chung của Nhóm (Supabase Cloud — Khuyên dùng)</strong>
+                  <span id="aiSharedStatusDesc">Tất cả cộng tác viên dùng chung AI tự động mà không cần nhập API Key cá nhân.</span>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="aiProviderMode" value="personal" />
+                <div>
+                  <strong>&#128273; Dùng Gemini API Key cá nhân (lưu trên trình duyệt này)</strong>
+                  <span>Tự dán khóa miễn phí từ <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:var(--sky-dark); font-weight:700;">Google AI Studio</a> nếu muốn dùng riêng.</span>
+                </div>
+              </label>
             </div>
           </div>
 
-          <div class="field-group">
-            <label for="aiApiKeyInput">Gemini API Key</label>
+          <div class="field-group hidden" id="aiPersonalKeyWrap">
+            <label for="aiApiKeyInput">Gemini API Key cá nhân</label>
             <input type="password" id="aiApiKeyInput" class="input-control mono" placeholder="AIzaSy..." autocomplete="off" />
-            <div class="field-help">API Key chỉ được lưu cục bộ trên trình duyệt của bạn (<code>localStorage</code>), không bao giờ gửi lên GitHub hay máy chủ khác.</div>
+            <div class="field-help">Khóa cá nhân chỉ lưu cục bộ trong <code>localStorage</code> trình duyệt của bạn.</div>
           </div>
 
           <div class="field-group">
             <label for="aiModelSelect">Mô hình AI</label>
             <select id="aiModelSelect" class="select-control">
-              <option value="gemini-2.5-flash">Gemini 2.5 Flash — Nhanh, chuẩn, miễn phí cao (Khuyên dùng)</option>
+              <option value="gemini-2.5-flash">Gemini 2.5 Flash — Nhanh, chuẩn, tiết kiệm (Khuyên dùng)</option>
               <option value="gemini-2.5-pro">Gemini 2.5 Pro — Phân tích chuyên sâu bệnh án rất dài &amp; phức tạp</option>
             </select>
           </div>
@@ -1131,7 +1144,7 @@
           <div id="aiTestResultBox" class="field-help" style="font-weight:600;"></div>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-ghost btn-sm" id="btnClearAiKey" style="margin-right:auto;">Xóa Key</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnClearAiKey" style="margin-right:auto;">Xóa Key cá nhân</button>
           <button type="button" class="btn btn-secondary" id="btnTestAiKey">Kiểm tra kết nối</button>
           <button type="submit" class="btn btn-primary">Lưu cấu hình AI</button>
         </div>
