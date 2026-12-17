@@ -229,7 +229,7 @@
               <div class="card tip-card">
                 <h4>Nhập nhanh từ File kết quả</h4>
                 <p style="font-size:12.5px; color:#134e4a; margin-bottom:10px;">
-                  Đã có sẵn bảng kết quả dạng <strong>Excel (.xlsx)</strong>, <strong>CSV</strong> hoặc văn bản báo cáo? Tải lên để hệ thống tự chuyển đổi và điền số liệu tự động!
+                  Đã có sẵn bảng kết quả dạng <strong>Excel (.xlsx)</strong>, <strong>Word (.docx)</strong>, <strong>PDF (.pdf)</strong> hoặc <strong>CSV</strong>? Tải lên để hệ thống tự chuyển đổi và điền số liệu tự động!
                 </p>
                 <button type="button" class="btn btn-sm btn-primary btn-block" id="btnSideImportFile">
                   &#8679; Tải file kết quả &amp; Tự nhập
@@ -276,7 +276,7 @@
                   <button type="button" class="seg-btn" data-mode="both">Cả hai</button>
                 </div>
 
-                <button type="button" class="btn btn-secondary btn-sm" id="btnTableImportFile">&#8679; Nhập File (.xlsx / .csv)</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnTableImportFile">&#8679; Nhập File (Excel / Word / PDF)</button>
                 <button type="button" class="btn btn-danger btn-sm hidden" id="btnDeleteSelected">Xóa đã chọn (<span id="selectedCount">0</span>)</button>
               </div>
             </div>
@@ -296,7 +296,8 @@
               <p class="muted">Thiết lập tổng số biến hoặc tự sinh bộ biến từ file kết quả Excel/CSV có sẵn.</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="btn btn-secondary" id="btnVarsImportFile">&#8679; Tạo biến từ File kết quả</button>
+              <button type="button" class="btn btn-secondary" id="btnVarsFromCrf">&#128203; Tạo bảng biến từ Bệnh án / Phiếu (Word / PDF)</button>
+              <button type="button" class="btn btn-secondary" id="btnVarsImportFile">&#8679; Nhập số liệu từ File kết quả</button>
               <button type="button" class="btn btn-primary" id="btnAddVariable">+ Thêm biến số mới</button>
             </div>
           </div>
@@ -309,7 +310,7 @@
             </div>
             <div class="var-count-controls">
               <label for="inputTargetVarCount" class="muted" style="font-size:13px;">Đặt tổng số biến thành:</label>
-              <input type="number" id="inputTargetVarCount" class="input-control mono" min="0" max="150" style="width:88px; padding:6px 10px;" />
+              <input type="number" id="inputTargetVarCount" class="input-control mono" min="0" max="2000" style="width:96px; padding:6px 10px;" />
               <button type="button" class="btn btn-secondary btn-sm" id="btnApplyVarCount">Áp dụng</button>
             </div>
           </div>
@@ -457,7 +458,7 @@
                   </p>
                   <div class="backup-actions">
                     <button type="button" class="btn btn-secondary" id="btnBackupJson">Sao lưu dự án (.json)</button>
-                    <button type="button" class="btn btn-secondary" id="btnExportOpenImporter">&#8679; Nhập từ File (.xlsx / .csv)</button>
+                    <button type="button" class="btn btn-secondary" id="btnExportOpenImporter">&#8679; Nhập File (Excel / Word / PDF)</button>
                     <button type="button" class="btn btn-secondary local-only" id="btnRestoreJson">Khôi phục cục bộ (.json)</button>
                   </div>
                   <input type="file" id="fileRestoreJson" accept=".json,application/json" class="hidden" />
@@ -580,7 +581,7 @@
             <div class="form-grid-3">
               <div class="field-group">
                 <label for="newStudyVarCount">Tổng số biến khởi tạo</label>
-                <input type="number" id="newStudyVarCount" class="input-control mono" min="0" max="150" value="5" />
+                <input type="number" id="newStudyVarCount" class="input-control mono" min="0" max="2000" value="5" />
                 <div class="field-help">Đặt <code>0</code> nếu bạn định tạo biến bằng cách tải file Excel/CSV.</div>
               </div>
               <div class="field-group">
@@ -650,15 +651,15 @@
     <div class="modal modal-xl">
       <div class="modal-header">
         <div>
-          <h3 id="importModalTitle">Nhập tự động từ File kết quả (Excel / CSV / Dán bảng)</h3>
-          <div class="muted" style="font-size:12.5px;">Tự động đọc file kết quả, tách số khỏi đơn vị, chuẩn hóa ngày tháng, mã hóa biến định tính và nhập thẳng vào nghiên cứu.</div>
+          <h3 id="importModalTitle">Nhập tự động từ File kết quả (Excel / Word / PDF / CSV)</h3>
+          <div class="muted" style="font-size:12.5px;">Tự động đọc bảng &amp; phiếu kết quả từ Excel, Word (.docx), PDF (.pdf), CSV — tách số khỏi đơn vị, chuẩn hóa ngày tháng và mã hóa biến tự động.</div>
         </div>
         <button type="button" class="btn-icon modal-close" data-close="importModalBackdrop" aria-label="Đóng">&times;</button>
       </div>
 
       <div class="gate-tabs">
-        <button type="button" class="gate-tab active" data-import-tab="file">1. Tải file kết quả (.xlsx / .csv / .txt)</button>
-        <button type="button" class="gate-tab" data-import-tab="paste">2. Dán bảng từ Excel / Báo cáo kết quả</button>
+        <button type="button" class="gate-tab active" data-import-tab="file">1. Tải file kết quả (.xlsx / .docx / .pdf / .csv)</button>
+        <button type="button" class="gate-tab" data-import-tab="paste">2. Dán bảng / Chỉnh văn bản trích xuất</button>
       </div>
 
       <div class="modal-body">
@@ -666,10 +667,10 @@
         <div id="importSourceFilePanel">
           <div class="dropzone" id="importDropzone">
             <div class="dropzone-icon">&#8679;</div>
-            <strong>Kéo-thả file kết quả vào đây hoặc bấm để chọn file</strong>
-            <p class="muted">Hỗ trợ: Excel <code>.xlsx</code>, <code>.csv</code>, <code>.tsv</code>, <code>.txt</code> (UTF-8 tiếng Việt)</p>
+            <strong id="importDropzoneTitle">Kéo-thả file kết quả vào đây hoặc bấm để chọn file</strong>
+            <p class="muted">Hỗ trợ: Excel <code>.xlsx</code>, Word <code>.docx</code>, <code>.pdf</code>, <code>.csv</code>, <code>.tsv</code>, <code>.txt</code></p>
             <button type="button" class="btn btn-secondary btn-sm" id="btnPickImportFile" style="margin-top:8px;">Chọn file từ máy tính</button>
-            <input type="file" id="importFileInput" accept=".xlsx,.csv,.tsv,.txt" class="hidden" />
+            <input type="file" id="importFileInput" accept=".xlsx,.docx,.pdf,.csv,.tsv,.txt" class="hidden" />
           </div>
         </div>
 
@@ -690,6 +691,7 @@
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <select id="importSheetSelect" class="select-control compact-select hidden"></select>
+              <button type="button" class="btn btn-xs btn-secondary hidden" id="btnImportEditRawText">Chỉnh văn bản gốc</button>
               <button type="button" class="btn btn-xs btn-secondary admin-only" id="btnImportAutoCreateAll">Tự tạo biến cho tất cả cột mới</button>
               <button type="button" class="btn btn-xs btn-secondary" id="btnImportMatchOnly">Chỉ nhập các cột khớp biến sẵn có</button>
             </div>
@@ -932,6 +934,86 @@
     </div>
   </div>
 
+  <!-- MODAL: GENERATE VARIABLE TABLE FROM RESEARCH CRF / QUESTIONNAIRE (WORD / PDF / TEXT) -->
+  <div class="modal-backdrop hidden" id="crfModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="crfModalTitle">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="crfModalTitle">Tạo Bảng Biến từ Bệnh án Nghiên cứu / Phiếu Thu thập (Word / PDF)</h3>
+          <div class="muted" style="font-size:12.5px;">Tải lên file Bệnh án nghiên cứu hoặc Phiếu khảo sát (.docx, .pdf) — hệ thống tự nhận diện phần mục, câu hỏi, ô điền số kèm đơn vị, câu chọn 1/chọn nhiều/Có-Không và bảng thang đo để dựng bảng biến chuẩn SPSS.</div>
+        </div>
+        <button type="button" class="btn-icon modal-close" data-close="crfModalBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+
+      <div class="gate-tabs">
+        <button type="button" class="gate-tab active" data-crf-tab="file">1. Tải file Bệnh án / Phiếu (.docx / .pdf / .txt)</button>
+        <button type="button" class="gate-tab" data-crf-tab="paste">2. Dán nội dung Bệnh án / Chỉnh văn bản</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="crfSourceFilePanel">
+          <div class="dropzone" id="crfDropzone">
+            <div class="dropzone-icon">&#128203;</div>
+            <strong id="crfDropzoneTitle">Kéo-thả file Bệnh án nghiên cứu / Phiếu thu thập vào đây hoặc bấm để chọn</strong>
+            <p class="muted">Hỗ trợ: Word <code>.docx</code>, PDF <code>.pdf</code>, văn bản <code>.txt</code></p>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnPickCrfFile" style="margin-top:8px;">Chọn file Bệnh án / Phiếu</button>
+            <input type="file" id="crfFileInput" accept=".docx,.pdf,.txt" class="hidden" />
+          </div>
+        </div>
+
+        <div id="crfSourcePastePanel" class="hidden">
+          <div class="field-group">
+            <label for="crfPasteTextarea">Dán nội dung Bệnh án nghiên cứu hoặc Phiếu thu thập số liệu (hỗ trợ cả tiêu đề Phần, ô điền <code>.....</code>, hộp chọn <code>□</code>, câu đánh số <code>1. 2.</code>)</label>
+            <textarea id="crfPasteTextarea" class="input-control mono" rows="7" placeholder="Ví dụ:&#10;PHẦN I. THÔNG TIN HÀNH CHÍNH&#10;1. Họ và tên: .....................................&#10;2. Tuổi: ....... tuổi&#10;3. Giới tính: □ Nam   □ Nữ&#10;4. Ngày nhập viện: ..../..../202...&#10;&#10;PHẦN II. LÂM SÀNG &amp; CẬN LÂM SÀNG&#10;5. Huyết áp tâm thu: ....... mmHg&#10;6. Tiền sử hút thuốc lá: □ Có   □ Không&#10;7. Bệnh kèm theo (chọn nhiều):&#10;□ Tăng huyết áp&#10;□ Đái tháo đường&#10;□ Rối loạn lipid máu"></textarea>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btnParseCrfText">Phân tích &amp; Sinh bảng biến</button>
+        </div>
+
+        <!-- Extracted Variables Review & Inline Editor -->
+        <div id="crfResultSection" class="hidden" style="margin-top:16px;">
+          <div class="import-summary-bar">
+            <div>
+              <strong id="crfSummaryTitle">Đã nhận diện bảng biến</strong>
+              <span class="muted" id="crfSummaryCount" style="margin-left:8px;"></span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <select id="crfApplyMode" class="select-control compact-select">
+                <option value="append">Thêm nối tiếp vào bảng biến hiện tại</option>
+                <option value="replace">Thay thế toàn bộ bảng biến hiện tại</option>
+              </select>
+              <button type="button" class="btn btn-xs btn-secondary hidden" id="btnCrfEditRaw">Chỉnh văn bản gốc</button>
+            </div>
+          </div>
+
+          <div class="table-wrapper" style="max-height:360px; border:1px solid var(--border); border-radius:var(--radius-sm);">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:34px;"><input type="checkbox" id="chkCrfSelectAll" checked aria-label="Chọn tất cả" /></th>
+                  <th style="min-width:140px;">Phần / Nhóm</th>
+                  <th style="min-width:190px;">Nhãn biến (Câu hỏi)</th>
+                  <th style="min-width:140px;">Mã biến (SPSS)</th>
+                  <th style="min-width:125px;">Loại biến</th>
+                  <th style="min-width:210px;">Đơn vị / Mã hóa (1=...; 2=...)</th>
+                </tr>
+              </thead>
+              <tbody id="crfVarsBody"></tbody>
+            </table>
+          </div>
+          <div class="field-help" style="margin-top:6px;">
+            Bạn có thể sửa trực tiếp Nhãn biến, Mã biến SPSS, Loại biến hoặc quy ước mã hóa ngay trong bảng trên trước khi lưu vào nghiên cứu.
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="muted" id="crfFooterHint" style="margin-right:auto; font-size:12.5px;">Tải file Bệnh án / Phiếu thu thập hoặc dán nội dung để tự sinh bảng biến.</span>
+        <button type="button" class="btn btn-secondary" data-close="crfModalBackdrop">Đóng</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmCrfVars" disabled>Áp dụng bảng biến vào Nghiên cứu</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
@@ -941,6 +1023,7 @@
   <script defer src="js/storage.js"></script>
   <script defer src="js/cloud.js"></script>
   <script defer src="js/importer.js"></script>
+  <script defer src="js/crf-parser.js"></script>
   <script defer src="js/xlsx-exporter.js"></script>
   <script defer src="js/app.js"></script>
 </body>

@@ -11,6 +11,7 @@
   const storage = ResData.storage;
   const cloud = ResData.cloud;
   const importer = ResData.importer;
+  const crfParser = ResData.crfParser;
   const exporter = ResData.exporter;
 
   const appState = {
@@ -43,10 +44,14 @@
     // Export preview state
     previewSheetIdx: 0,
     // Smart Importer state
-    importParsed: null,      // { sourceType, fileName, sheets: [{ name, matrix }] }
+    importParsed: null,
     importSheetIdx: 0,
-    importAnalysis: null,    // { headers, dataRows, columns }
-    importColConfigs: []     // editable per-column mapping config
+    importAnalysis: null,
+    importColConfigs: [],
+    // CRF Variable Generator state
+    crfExtractedVars: [],
+    crfRawText: '',
+    crfFileName: ''
   };
 
   /* ---------- Helpers ---------- */
@@ -459,8 +464,9 @@
     $('importFileInput').value = '';
     $('importPasteTextarea').value = '';
     $('importMappingSection').classList.add('hidden');
+    $('btnImportEditRawText').classList.add('hidden');
     $('btnConfirmImport').disabled = true;
-    $('importFooterHint').textContent = 'Chọn file Excel (.xlsx), CSV hoặc dán dữ liệu để xem trước chuyển đổi.';
+    $('importFooterHint').textContent = 'Chọn file Excel (.xlsx), Word (.docx), PDF (.pdf), CSV hoặc dán dữ liệu để xem trước chuyển đổi.';
     setImportTab('file');
     openModal('importModalBackdrop');
   }
@@ -479,11 +485,12 @@
     if (parsed.sheets.length > 1) {
       sheetSel.classList.remove('hidden');
       sheetSel.innerHTML = parsed.sheets.map((sh, i) =>
-        `<option value="${i}">Sheet: ${esc(sh.name)} (${Math.max(0, sh.matrix.length - 1)} dòng)</option>`
+        `<option value="${i}">${esc(sh.name)} (${Math.max(0, sh.matrix.length - 1)} dòng)</option>`
       ).join('');
     } else {
       sheetSel.classList.add('hidden');
     }
+    $('btnImportEditRawText').classList.toggle('hidden', !parsed.rawText);
     analyzeSelectedImportSheet();
   }
 
@@ -649,6 +656,192 @@
   }
 
   /* ==========================================================================
+     CRF / QUESTIONNAIRE -> VARIABLE TABLE GENERATOR MODAL
+     ========================================================================== */
+  function openCrfModal() {
+    if (!getActiveStudy() || !isAdmin()) {
+      toast('Chỉ Quản trị viên mới có quyền tạo hoặc chỉnh sửa bảng biến.', 'warning');
+      return;
+    }
+    appState.crfExtractedVars = [];
+    appState.crfRawText = '';
+    appState.crfFileName = '';
+
+    $('crfFileInput').value = '';
+    $('crfPasteTextarea').value = '';
+    $('crfResultSection').classList.add('hidden');
+    $('btnCrfEditRaw').classList.add('hidden');
+    $('btnConfirmCrfVars').disabled = true;
+    $('crfFooterHint').textContent = 'Tải file Bệnh án / Phiếu thu thập (.docx, .pdf) hoặc dán nội dung để tự sinh bảng biến.';
+
+    // Default to "replace" if current study has 0 vars or only placeholder Bien_1..N
+    const curVars = (getActiveStudy().variables || []);
+    const allPlaceholders = curVars.length === 0 || curVars.every(v => /^Bien_\d+$/i.test(v.code));
+    $('crfApplyMode').value = allPlaceholders ? 'replace' : 'append';
+
+    setCrfTab('file');
+    openModal('crfModalBackdrop');
+  }
+
+  function setCrfTab(tab) {
+    document.querySelectorAll('.gate-tab[data-crf-tab]').forEach(b => b.classList.toggle('active', b.dataset.crfTab === tab));
+    $('crfSourceFilePanel').classList.toggle('hidden', tab !== 'file');
+    $('crfSourcePastePanel').classList.toggle('hidden', tab !== 'paste');
+  }
+
+  function formatVarDetailForInline(v) {
+    if (v.type === 'number') return v.unit || '';
+    if (v.options && v.options.length) return v.options.map(o => `${o.code}=${o.label}`).join('; ');
+    return '';
+  }
+
+  function parseInlineDetailToVar(v, rawStr) {
+    const s = String(rawStr || '').trim();
+    if (v.type === 'number') {
+      v.unit = s;
+      delete v.options;
+      return;
+    }
+    if (v.type === 'single' || v.type === 'likert' || v.type === 'multi' || v.type === 'boolean') {
+      const parts = s.split(/[;\n]/).map(x => x.trim()).filter(Boolean);
+      if (parts.length) {
+        v.options = parts.map((p, idx) => {
+          const eq = p.indexOf('=');
+          if (eq > 0) return { code: p.slice(0, eq).trim(), label: p.slice(eq + 1).trim() };
+          return { code: String(idx + 1), label: p };
+        });
+      } else if (v.type === 'boolean') {
+        v.options = [{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }];
+      } else {
+        v.options = [{ code: '1', label: 'Mức 1' }, { code: '2', label: 'Mức 2' }];
+      }
+      delete v.unit;
+    }
+  }
+
+  function loadCrfExtractionResult(result) {
+    appState.crfFileName = result.fileName || '';
+    appState.crfRawText = result.rawText || '';
+    appState.crfExtractedVars = (result.variables || []).map(v => ({ ...v, selected: true }));
+
+    $('btnCrfEditRaw').classList.toggle('hidden', !appState.crfRawText);
+    if (!appState.crfExtractedVars.length) {
+      $('crfResultSection').classList.add('hidden');
+      $('btnConfirmCrfVars').disabled = true;
+      if (appState.crfRawText) {
+        $('crfPasteTextarea').value = appState.crfRawText;
+        setCrfTab('paste');
+      }
+      toast('Chưa nhận diện được câu hỏi/biến rõ ràng. Đã mở văn bản gốc để bạn chỉnh lại mỗi biến 1 dòng (kèm dấu ":" hoặc "....").', 'warning');
+      return;
+    }
+
+    $('crfSummaryTitle').textContent = appState.crfFileName;
+    $('crfResultSection').classList.remove('hidden');
+    renderCrfVarsTable();
+  }
+
+  function renderCrfVarsTable() {
+    const list = appState.crfExtractedVars;
+    const selectedCount = list.filter(v => v.selected).length;
+
+    $('crfSummaryCount').textContent = `Nhận diện được ${list.length} biến số (đang chọn ${selectedCount})`;
+    $('chkCrfSelectAll').checked = list.length > 0 && selectedCount === list.length;
+
+    const tbody = $('crfVarsBody');
+    tbody.innerHTML = list.map((v, idx) => {
+      const detailPlaceholder = v.type === 'number'
+        ? 'Đơn vị (mmHg, kg...)'
+        : ((v.type === 'single' || v.type === 'likert' || v.type === 'multi' || v.type === 'boolean') ? '1=Nam; 2=Nữ' : '—');
+      const detailVal = formatVarDetailForInline(v);
+      const detailDisabled = (v.type === 'text' || v.type === 'textarea' || v.type === 'date') ? 'disabled' : '';
+
+      return `
+        <tr>
+          <td><input type="checkbox" class="crf-row-chk" data-crf-idx="${idx}" ${v.selected ? 'checked' : ''} /></td>
+          <td><input type="text" class="input-control crf-inp-section" data-crf-idx="${idx}" value="${esc(v.section || '')}" style="padding:5px 8px; font-size:12.5px;" /></td>
+          <td><input type="text" class="input-control crf-inp-label" data-crf-idx="${idx}" value="${esc(v.label)}" style="padding:5px 8px; font-size:12.5px;" /></td>
+          <td><input type="text" class="input-control mono crf-inp-code" data-crf-idx="${idx}" value="${esc(v.code)}" style="padding:5px 8px; font-size:12px;" /></td>
+          <td>
+            <select class="select-control compact-select crf-inp-type" data-crf-idx="${idx}" style="font-size:12.5px; padding:5px 8px;">
+              <option value="number" ${v.type === 'number' ? 'selected' : ''}>Số</option>
+              <option value="single" ${v.type === 'single' ? 'selected' : ''}>Chọn 1</option>
+              <option value="boolean" ${v.type === 'boolean' ? 'selected' : ''}>Có / Không</option>
+              <option value="multi" ${v.type === 'multi' ? 'selected' : ''}>Chọn nhiều</option>
+              <option value="likert" ${v.type === 'likert' ? 'selected' : ''}>Likert</option>
+              <option value="date" ${v.type === 'date' ? 'selected' : ''}>Ngày tháng</option>
+              <option value="text" ${v.type === 'text' ? 'selected' : ''}>Văn bản</option>
+              <option value="textarea" ${v.type === 'textarea' ? 'selected' : ''}>Ghi chú</option>
+            </select>
+          </td>
+          <td><input type="text" class="input-control crf-inp-detail" data-crf-idx="${idx}" value="${esc(detailVal)}" placeholder="${detailPlaceholder}" ${detailDisabled} style="padding:5px 8px; font-size:12px;" /></td>
+        </tr>`;
+    }).join('');
+
+    $('btnConfirmCrfVars').disabled = selectedCount === 0;
+    $('btnConfirmCrfVars').textContent = `Áp dụng ${selectedCount} biến số vào Nghiên cứu`;
+    $('crfFooterHint').innerHTML = `Đã chọn <strong>${selectedCount}/${list.length}</strong> biến số để đưa vào biểu mẫu nhập liệu &amp; bảng dữ liệu.`;
+  }
+
+  async function applyCrfVariablesToStudy() {
+    const study = getActiveStudy();
+    if (!study || !isAdmin()) return;
+
+    const chosen = appState.crfExtractedVars.filter(v => v.selected);
+    if (!chosen.length) return;
+
+    const mode = $('crfApplyMode').value; // 'replace' | 'append'
+    if (mode === 'replace' && (study.records || []).length > 0) {
+      if (!confirm('Thay thế toàn bộ bảng biến hiện tại? (Các bản ghi cũ vẫn được giữ lại nhưng cột không khớp mã biến mới sẽ ẩn đi). Tiếp tục?')) return;
+    }
+
+    const baseVars = mode === 'replace' ? [] : (study.variables || []).map(v => ({ ...v }));
+    const usedCodes = new Set(baseVars.map(v => v.code.toLowerCase()));
+
+    const cleanedNewVars = chosen.map(v => {
+      const baseCode = ResData.slugifyVarCode(v.code || v.label);
+      let code = baseCode;
+      let n = 2;
+      while (usedCodes.has(code.toLowerCase())) code = `${baseCode}_${n++}`;
+      usedCodes.add(code.toLowerCase());
+
+      const out = {
+        id: ResData.uid('v'),
+        code,
+        label: (v.label || code).trim(),
+        section: (v.section || 'Thông tin nghiên cứu').trim(),
+        type: v.type || 'text',
+        required: false
+      };
+      if (out.type === 'number') {
+        out.unit = v.unit || '';
+        out.decimals = 2;
+      } else if (out.type === 'boolean') {
+        out.options = (v.options && v.options.length) ? v.options : [{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }];
+      } else if (out.type === 'single' || out.type === 'likert' || out.type === 'multi') {
+        out.options = (v.options && v.options.length) ? v.options : [{ code: '1', label: 'Nhóm 1' }, { code: '2', label: 'Nhóm 2' }];
+      }
+      return out;
+    });
+
+    const finalVars = [...baseVars, ...cleanedNewVars];
+
+    $('btnConfirmCrfVars').disabled = true;
+    $('btnConfirmCrfVars').textContent = 'Đang lưu bảng biến...';
+    try {
+      await syncStudyVariablesToBackend(finalVars);
+      closeModal('crfModalBackdrop');
+      renderVariablesView();
+      switchTab('variables');
+      toast(`Đã tạo thành công ${cleanedNewVars.length} biến số từ Bệnh án / Phiếu thu thập!`, 'success');
+    } catch (err) {
+      toast('Lỗi lưu bảng biến: ' + err.message, 'error');
+    } finally {
+      $('btnConfirmCrfVars').disabled = false;
+    }
+  }
+
+  /* ==========================================================================
      VIEW 1: DATA ENTRY FORM
      ========================================================================== */
   function resetEntryForm(preserveCode) {
@@ -728,10 +921,13 @@
           <p>${isAdmin() ? 'Bạn có thể tự thiết kế biến số hoặc tải lên file kết quả Excel/CSV để tự động sinh toàn bộ bộ biến &amp; số liệu.' : 'Trưởng nhóm chưa thiết lập danh sách biến số cho nghiên cứu này.'}</p>
           ${isAdmin() ? `
             <div style="display:flex; justify-content:center; gap:10px; margin-top:14px; flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary" id="btnGoDesignVars">Thiết kế biến số</button>
-              <button type="button" class="btn btn-secondary" id="btnEmptyEntryImport">&#8679; Tạo biến từ File kết quả (.xlsx / .csv)</button>
+              <button type="button" class="btn btn-primary" id="btnEmptyEntryCrf">&#128203; Tạo bảng biến từ Bệnh án / Phiếu (Word / PDF)</button>
+              <button type="button" class="btn btn-secondary" id="btnGoDesignVars">Tự thiết kế biến</button>
+              <button type="button" class="btn btn-secondary" id="btnEmptyEntryImport">&#8679; Nhập số liệu từ File kết quả</button>
             </div>` : ''}
         </div>`;
+      const crfBtn = $('btnEmptyEntryCrf');
+      if (crfBtn) crfBtn.addEventListener('click', openCrfModal);
       const btn = $('btnGoDesignVars');
       if (btn) btn.addEventListener('click', () => switchTab('variables'));
       const impBtn = $('btnEmptyEntryImport');
@@ -1340,8 +1536,8 @@
     const study = getActiveStudy();
     if (!study) return;
     const target = parseInt($('inputTargetVarCount').value, 10);
-    if (!Number.isFinite(target) || target < 0 || target > 150) {
-      toast('Tổng số biến cần nằm trong khoảng 0 đến 150.', 'error');
+    if (!Number.isFinite(target) || target < 0 || target > 2000) {
+      toast('Tổng số biến cần nằm trong khoảng 0 đến 2000.', 'error');
       return;
     }
 
@@ -1801,7 +1997,7 @@
       const code = $('newStudyCode').value.trim();
       const idPrefix = $('newStudyPrefix').value.trim() || 'NC';
       const description = $('newStudyDesc').value.trim();
-      const varCount = Math.max(0, Math.min(150, parseInt($('newStudyVarCount').value || '0', 10) || 0));
+      const varCount = Math.max(0, Math.min(2000, parseInt($('newStudyVarCount').value || '0', 10) || 0));
       const initialVars = generatePlaceholderVariables(varCount, []);
 
       if (storageMode === 'local') {
@@ -1903,14 +2099,33 @@
     });
 
     async function handleImportFileSelected(file) {
+      const titleEl = $('importDropzoneTitle');
+      const prevTitle = titleEl ? titleEl.textContent : '';
+      if (titleEl) titleEl.textContent = `Đang đọc & trích xuất dữ liệu từ "${file.name}"...`;
       try {
         const parsed = await importer.parseUploadedFile(file);
         loadParsedImportData(parsed);
-        toast(`Đã đọc file "${file.name}" (${parsed.sheets[0].matrix.length - 1} dòng).`, 'success');
+        toast(`Đã đọc file "${file.name}" (${parsed.sheets[0].matrix.length - 1} dòng, ${parsed.sheets.length} bảng).`, 'success');
       } catch (err) {
-        toast('Lỗi đọc file: ' + err.message, 'error');
+        if (err && err.extractedRawText) {
+          $('importPasteTextarea').value = err.extractedRawText;
+          setImportTab('paste');
+          toast(err.message, 'warning');
+        } else {
+          toast('Lỗi đọc file: ' + err.message, 'error');
+        }
+      } finally {
+        if (titleEl) titleEl.textContent = prevTitle;
       }
     }
+
+    $('btnImportEditRawText').addEventListener('click', () => {
+      if (appState.importParsed && appState.importParsed.rawText) {
+        $('importPasteTextarea').value = appState.importParsed.rawText;
+        setImportTab('paste');
+        toast('Đã đưa văn bản trích xuất sang tab Dán bảng để bạn chỉnh sửa nhanh.', 'success');
+      }
+    });
 
     $('btnParsePastedData').addEventListener('click', () => {
       try {
@@ -2123,6 +2338,102 @@
     /* ----- Variable Designer & Total Variable Count Events ----- */
     $('btnAddVariable').addEventListener('click', () => openVariableModal(null));
     $('btnApplyVarCount').addEventListener('click', applyTargetVariableCount);
+    $('btnVarsFromCrf').addEventListener('click', openCrfModal);
+
+    /* ----- CRF Variable Generator Modal Events ----- */
+    document.querySelectorAll('.gate-tab[data-crf-tab]').forEach(btn => {
+      btn.addEventListener('click', () => setCrfTab(btn.dataset.crfTab));
+    });
+    const crfDropzone = $('crfDropzone');
+    const crfFileInput = $('crfFileInput');
+    $('btnPickCrfFile').addEventListener('click', (e) => { e.stopPropagation(); crfFileInput.click(); });
+    crfDropzone.addEventListener('click', () => crfFileInput.click());
+    crfDropzone.addEventListener('dragover', (e) => { e.preventDefault(); crfDropzone.classList.add('drag-over'); });
+    crfDropzone.addEventListener('dragleave', () => crfDropzone.classList.remove('drag-over'));
+    crfDropzone.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      crfDropzone.classList.remove('drag-over');
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) await handleCrfFileSelected(file);
+    });
+    crfFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) await handleCrfFileSelected(file);
+      e.target.value = '';
+    });
+
+    async function handleCrfFileSelected(file) {
+      const titleEl = $('crfDropzoneTitle');
+      const prevTitle = titleEl ? titleEl.textContent : '';
+      if (titleEl) titleEl.textContent = `Đang đọc & phân tích Bệnh án "${file.name}"...`;
+      try {
+        const result = await crfParser.parseCrfFile(file);
+        loadCrfExtractionResult(result);
+        if (result.variables.length) {
+          toast(`Đã nhận diện ${result.variables.length} biến số từ "${file.name}"!`, 'success');
+        }
+      } catch (err) {
+        toast('Lỗi đọc file: ' + err.message, 'error');
+      } finally {
+        if (titleEl) titleEl.textContent = prevTitle;
+      }
+    }
+
+    $('btnParseCrfText').addEventListener('click', () => {
+      const text = $('crfPasteTextarea').value.trim();
+      if (!text) { toast('Vui lòng dán nội dung Bệnh án / Phiếu thu thập trước.', 'error'); return; }
+      const result = crfParser.parseCrfText(text);
+      loadCrfExtractionResult(result);
+      if (result.variables.length) toast(`Đã nhận diện ${result.variables.length} biến số!`, 'success');
+    });
+
+    $('btnCrfEditRaw').addEventListener('click', () => {
+      if (appState.crfRawText) {
+        $('crfPasteTextarea').value = appState.crfRawText;
+        setCrfTab('paste');
+      }
+    });
+
+    $('chkCrfSelectAll').addEventListener('change', (e) => {
+      const checked = e.target.checked;
+      appState.crfExtractedVars.forEach(v => (v.selected = checked));
+      renderCrfVarsTable();
+    });
+
+    $('crfVarsBody').addEventListener('input', (e) => {
+      const idx = parseInt(e.target.dataset.crfIdx, 10);
+      if (!Number.isFinite(idx) || !appState.crfExtractedVars[idx]) return;
+      const v = appState.crfExtractedVars[idx];
+      if (e.target.classList.contains('crf-inp-section')) v.section = e.target.value;
+      else if (e.target.classList.contains('crf-inp-label')) v.label = e.target.value;
+      else if (e.target.classList.contains('crf-inp-code')) v.code = e.target.value;
+      else if (e.target.classList.contains('crf-inp-detail')) parseInlineDetailToVar(v, e.target.value);
+    });
+
+    $('crfVarsBody').addEventListener('change', (e) => {
+      const idx = parseInt(e.target.dataset.crfIdx, 10);
+      if (!Number.isFinite(idx) || !appState.crfExtractedVars[idx]) return;
+      const v = appState.crfExtractedVars[idx];
+      if (e.target.classList.contains('crf-row-chk')) {
+        v.selected = e.target.checked;
+        renderCrfVarsTable();
+      } else if (e.target.classList.contains('crf-inp-type')) {
+        v.type = e.target.value;
+        if (v.type === 'boolean' && (!v.options || v.options.length !== 2)) {
+          v.options = [{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }];
+        } else if (v.type === 'likert' && (!v.options || v.options.length < 3)) {
+          v.options = [
+            { code: '1', label: 'Rất không đồng ý' }, { code: '2', label: 'Không đồng ý' },
+            { code: '3', label: 'Trung lập' }, { code: '4', label: 'Đồng ý' }, { code: '5', label: 'Rất đồng ý' }
+          ];
+        } else if ((v.type === 'single' || v.type === 'multi') && (!v.options || !v.options.length)) {
+          v.options = [{ code: '1', label: 'Lựa chọn 1' }, { code: '2', label: 'Lựa chọn 2' }];
+        }
+        renderCrfVarsTable();
+      }
+    });
+
+    $('btnConfirmCrfVars').addEventListener('click', applyCrfVariablesToStudy);
 
     $('variablesTableWrapper').addEventListener('click', async (e) => {
       const study = getActiveStudy();
