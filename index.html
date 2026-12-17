@@ -156,6 +156,9 @@
           <button type="button" class="btn btn-secondary btn-sm admin-only cloud-only" id="btnTopShare">
             Chia sẻ link
           </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnOpenAiSettings" title="Cấu hình Gemini AI để đọc Bệnh án, PDF scan và Ảnh chụp">
+            &#10024; AI Gemini <span class="ai-dot" id="topbarAiDot"></span>
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btnTopImportFile">
             &#8679; Nhập từ File kết quả
           </button>
@@ -701,14 +704,23 @@
       </div>
 
       <div class="modal-body">
+        <!-- AI Mode Bar -->
+        <div class="ai-mode-bar" id="importAiBar">
+          <label class="check-row" style="margin:0;">
+            <input type="checkbox" id="chkImportUseAi" />
+            <span><strong>&#10024; Dùng AI Gemini đọc thông minh</strong> (đọc chính xác PDF bảng phức tạp, PDF scan, ảnh chụp phiếu xét nghiệm &amp; Word)</span>
+          </label>
+          <button type="button" class="btn btn-xs btn-secondary" id="btnImportConfigAi">Cấu hình API Key</button>
+        </div>
+
         <!-- Input Step -->
         <div id="importSourceFilePanel">
           <div class="dropzone" id="importDropzone">
             <div class="dropzone-icon">&#8679;</div>
             <strong id="importDropzoneTitle">Kéo-thả file kết quả vào đây hoặc bấm để chọn file</strong>
-            <p class="muted">Hỗ trợ: Excel <code>.xlsx</code>, Word <code>.docx</code>, <code>.pdf</code>, <code>.csv</code>, <code>.tsv</code>, <code>.txt</code></p>
+            <p class="muted">Hỗ trợ: Excel <code>.xlsx</code>, Word <code>.docx</code>, <code>.pdf</code>, Ảnh chụp <code>.jpg/.png</code> (với AI), <code>.csv</code>, <code>.txt</code></p>
             <button type="button" class="btn btn-secondary btn-sm" id="btnPickImportFile" style="margin-top:8px;">Chọn file từ máy tính</button>
-            <input type="file" id="importFileInput" accept=".xlsx,.docx,.pdf,.csv,.tsv,.txt" class="hidden" />
+            <input type="file" id="importFileInput" accept=".xlsx,.docx,.pdf,.jpg,.jpeg,.png,.webp,.csv,.tsv,.txt" class="hidden" />
           </div>
         </div>
 
@@ -1011,13 +1023,22 @@
       </div>
 
       <div class="modal-body">
+        <!-- AI Mode Bar -->
+        <div class="ai-mode-bar" id="crfAiBar">
+          <label class="check-row" style="margin:0;">
+            <input type="checkbox" id="chkCrfUseAi" />
+            <span><strong>&#10024; Dùng AI Gemini đọc Bệnh án / Phiếu</strong> (hiểu bảng ghép ô, câu hỏi nhánh, PDF scan &amp; ảnh chụp phiếu giấy chính xác nhất)</span>
+          </label>
+          <button type="button" class="btn btn-xs btn-secondary" id="btnCrfConfigAi">Cấu hình API Key</button>
+        </div>
+
         <div id="crfSourceFilePanel">
           <div class="dropzone" id="crfDropzone">
             <div class="dropzone-icon">&#128203;</div>
             <strong id="crfDropzoneTitle">Kéo-thả file Bệnh án nghiên cứu / Phiếu thu thập vào đây hoặc bấm để chọn</strong>
-            <p class="muted">Hỗ trợ: Word <code>.docx</code>, PDF <code>.pdf</code>, văn bản <code>.txt</code></p>
+            <p class="muted">Hỗ trợ: Word <code>.docx</code>, PDF <code>.pdf</code> (kể cả bản scan với AI), Ảnh chụp <code>.jpg/.png</code> (với AI), <code>.txt</code></p>
             <button type="button" class="btn btn-secondary btn-sm" id="btnPickCrfFile" style="margin-top:8px;">Chọn file Bệnh án / Phiếu</button>
-            <input type="file" id="crfFileInput" accept=".docx,.pdf,.txt" class="hidden" />
+            <input type="file" id="crfFileInput" accept=".docx,.pdf,.jpg,.jpeg,.png,.webp,.txt" class="hidden" />
           </div>
         </div>
 
@@ -1074,6 +1095,50 @@
     </div>
   </div>
 
+  <!-- MODAL: AI GEMINI SETTINGS -->
+  <div class="modal-backdrop hidden" id="aiSettingsBackdrop" role="dialog" aria-modal="true" aria-labelledby="aiSettingsTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="aiSettingsTitle">&#10024; Cấu hình AI (Google Gemini)</h3>
+          <div class="muted" style="font-size:12.5px;">Giúp đọc hiểu chính xác Bệnh án nghiên cứu, PDF phức tạp/scan và ảnh chụp phiếu xét nghiệm.</div>
+        </div>
+        <button type="button" class="btn-icon modal-close" data-close="aiSettingsBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="aiSettingsForm">
+        <div class="modal-body">
+          <div class="demo-box" style="margin-bottom:14px;">
+            <div class="demo-box-text">
+              <strong>Cách lấy Gemini API Key miễn phí (30 giây):</strong>
+              <span>1. Mở <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:var(--sky-dark); font-weight:700;">Google AI Studio (aistudio.google.com/apikey)</a> &rarr; đăng nhập Gmail.<br/>2. Bấm <strong>Create API key</strong> &rarr; sao chép và dán vào ô bên dưới.</span>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="aiApiKeyInput">Gemini API Key</label>
+            <input type="password" id="aiApiKeyInput" class="input-control mono" placeholder="AIzaSy..." autocomplete="off" />
+            <div class="field-help">API Key chỉ được lưu cục bộ trên trình duyệt của bạn (<code>localStorage</code>), không bao giờ gửi lên GitHub hay máy chủ khác.</div>
+          </div>
+
+          <div class="field-group">
+            <label for="aiModelSelect">Mô hình AI</label>
+            <select id="aiModelSelect" class="select-control">
+              <option value="gemini-2.5-flash">Gemini 2.5 Flash — Nhanh, chuẩn, miễn phí cao (Khuyên dùng)</option>
+              <option value="gemini-2.5-pro">Gemini 2.5 Pro — Phân tích chuyên sâu bệnh án rất dài &amp; phức tạp</option>
+            </select>
+          </div>
+
+          <div id="aiTestResultBox" class="field-help" style="font-weight:600;"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnClearAiKey" style="margin-right:auto;">Xóa Key</button>
+          <button type="button" class="btn btn-secondary" id="btnTestAiKey">Kiểm tra kết nối</button>
+          <button type="submit" class="btn btn-primary">Lưu cấu hình AI</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
@@ -1084,6 +1149,7 @@
   <script defer src="js/cloud.js"></script>
   <script defer src="js/importer.js"></script>
   <script defer src="js/crf-parser.js"></script>
+  <script defer src="js/ai-parser.js"></script>
   <script defer src="js/xlsx-exporter.js"></script>
   <script defer src="js/app.js"></script>
 </body>

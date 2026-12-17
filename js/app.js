@@ -12,6 +12,7 @@
   const cloud = ResData.cloud;
   const importer = ResData.importer;
   const crfParser = ResData.crfParser;
+  const aiParser = ResData.ai;
   const exporter = ResData.exporter;
 
   const appState = {
@@ -138,6 +139,31 @@
 
   function openModal(backdropId) { $(backdropId).classList.remove('hidden'); }
   function closeModal(backdropId) { $(backdropId).classList.add('hidden'); }
+
+  function refreshAiIndicators() {
+    const ready = aiParser && aiParser.isReady();
+    const cfg = aiParser ? aiParser.loadConfig() : { model: 'gemini-2.5-flash' };
+    const dot = $('topbarAiDot');
+    if (dot) dot.classList.toggle('ready', ready);
+
+    ['chkCrfUseAi', 'chkImportUseAi'].forEach(id => {
+      const el = $(id);
+      if (el) el.checked = ready;
+    });
+    ['btnCrfConfigAi', 'btnImportConfigAi'].forEach(id => {
+      const btn = $(id);
+      if (btn) btn.textContent = ready ? `✓ ${cfg.model}` : 'Cài API Key (Miễn phí)';
+    });
+  }
+
+  function openAiSettingsModal() {
+    const cfg = aiParser.loadConfig();
+    $('aiApiKeyInput').value = cfg.apiKey || '';
+    $('aiModelSelect').value = cfg.model || 'gemini-2.5-flash';
+    $('aiTestResultBox').textContent = '';
+    openModal('aiSettingsBackdrop');
+    setTimeout(() => $('aiApiKeyInput').focus(), 40);
+  }
 
   function applyBodyModeClasses() {
     document.body.classList.toggle('mode-is-cloud', isCloud());
@@ -444,10 +470,9 @@
       ? 'Nghiên cứu này ở chế độ <strong>Truy cập mở (không mật khẩu)</strong>. Mọi người chỉ cần mở đường dẫn bên dưới, điền Họ tên và nhập liệu ngay!'
       : 'Gửi đường dẫn riêng của nghiên cứu này kèm <strong>Mã Cộng tác viên</strong> cho nhóm nhập liệu. Mọi bản ghi họ nhập sẽ tự động đổ về bảng dữ liệu chung.';
 
-    const isLocalhost = /127\.0\.0\.1|localhost|file:/i.test(shareUrl);
-    $('shareLocalhostWarning').innerHTML = isLocalhost
-      ? '⚠ Hiện đang mở trên máy cục bộ. Khi mở qua link GitHub Pages, đường dẫn chia sẻ sẽ tự động là link công khai.'
-      : (isOpenStudy ? 'Không cần mật khẩu — chỉ cần mở link và nhập Họ tên.' : 'Cộng tác viên mở link, điền Họ tên và Mã Cộng tác viên để nhập liệu.');
+    $('shareLocalhostWarning').innerHTML = isOpenStudy
+      ? 'Link công khai (GitHub Pages) — cộng tác viên mở link và nhập Họ tên là dùng được ngay.'
+      : 'Link công khai (GitHub Pages) — cộng tác viên mở link, điền Họ tên và Mã Cộng tác viên để nhập liệu.';
 
     const pinsBox = $('shareNewPinsBox');
     if (newPins && !isOpenStudy) {
@@ -496,7 +521,8 @@
     $('importMappingSection').classList.add('hidden');
     $('btnImportEditRawText').classList.add('hidden');
     $('btnConfirmImport').disabled = true;
-    $('importFooterHint').textContent = 'Chọn file Excel (.xlsx), Word (.docx), PDF (.pdf), CSV hoặc dán dữ liệu để xem trước chuyển đổi.';
+    $('importFooterHint').textContent = 'Chọn file Excel (.xlsx), Word (.docx), PDF (.pdf), Ảnh chụp hoặc dán dữ liệu để xem trước chuyển đổi.';
+    refreshAiIndicators();
     setImportTab('file');
     openModal('importModalBackdrop');
   }
@@ -708,7 +734,7 @@
     const curVars = (getActiveStudy().variables || []);
     const allPlaceholders = curVars.length === 0 || curVars.every(v => /^Bien_\d+$/i.test(v.code));
     $('crfApplyMode').value = allPlaceholders ? 'replace' : 'append';
-
+    refreshAiIndicators();
     setCrfTab('file');
     openModal('crfModalBackdrop');
   }
@@ -2031,6 +2057,65 @@
     $('sidebarSampleGoalBox').addEventListener('click', () => { if (isAdmin()) openEditStudyModal(); });
     $('btnSyncCloud').addEventListener('click', () => syncActiveCloudStudy(true));
 
+    // AI Settings modal triggers
+    ['btnOpenAiSettings', 'btnCrfConfigAi', 'btnImportConfigAi'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('click', openAiSettingsModal);
+    });
+
+    $('chkCrfUseAi').addEventListener('change', (e) => {
+      if (e.target.checked && !aiParser.isReady()) {
+        e.target.checked = false;
+        openAiSettingsModal();
+        toast('Hãy nhập Gemini API Key miễn phí để bật chế độ đọc bằng AI.', 'warning');
+      }
+    });
+    $('chkImportUseAi').addEventListener('change', (e) => {
+      if (e.target.checked && !aiParser.isReady()) {
+        e.target.checked = false;
+        openAiSettingsModal();
+        toast('Hãy nhập Gemini API Key miễn phí để bật chế độ đọc bằng AI.', 'warning');
+      }
+    });
+
+    $('btnTestAiKey').addEventListener('click', async () => {
+      const key = $('aiApiKeyInput').value.trim();
+      const model = $('aiModelSelect').value;
+      const box = $('aiTestResultBox');
+      if (!key) { box.style.color = 'var(--danger)'; box.textContent = '✕ Vui lòng dán Gemini API Key trước.'; return; }
+      $('btnTestAiKey').disabled = true;
+      box.style.color = 'var(--sky-dark)';
+      box.textContent = 'Đang kiểm tra kết nối tới Google Gemini...';
+      try {
+        await aiParser.testConnection(key, model);
+        box.style.color = 'var(--success)';
+        box.textContent = `✓ Kết nối thành công với ${model}! Bấm "Lưu cấu hình AI" để sử dụng.`;
+      } catch (err) {
+        box.style.color = 'var(--danger)';
+        box.textContent = '✕ ' + err.message;
+      } finally {
+        $('btnTestAiKey').disabled = false;
+      }
+    });
+
+    $('btnClearAiKey').addEventListener('click', () => {
+      aiParser.saveConfig({ apiKey: '', model: 'gemini-2.5-flash', enabled: false });
+      $('aiApiKeyInput').value = '';
+      refreshAiIndicators();
+      closeModal('aiSettingsBackdrop');
+      toast('Đã xóa Gemini API Key khỏi trình duyệt này.', 'success');
+    });
+
+    $('aiSettingsForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const key = $('aiApiKeyInput').value.trim();
+      const model = $('aiModelSelect').value;
+      aiParser.saveConfig({ apiKey: key, model, enabled: !!key });
+      refreshAiIndicators();
+      closeModal('aiSettingsBackdrop');
+      toast(key ? `Đã lưu cấu hình AI (${model})!` : 'Đã tắt chế độ AI.', 'success');
+    });
+
     // Open Smart Importer buttons (everywhere!)
     ['btnTopImportFile', 'btnSideImportFile', 'btnTableImportFile', 'btnVarsImportFile', 'btnExportOpenImporter'].forEach(id => {
       const el = $(id);
@@ -2235,11 +2320,31 @@
     async function handleImportFileSelected(file) {
       const titleEl = $('importDropzoneTitle');
       const prevTitle = titleEl ? titleEl.textContent : '';
-      if (titleEl) titleEl.textContent = `Đang đọc & trích xuất dữ liệu từ "${file.name}"...`;
+      const useAi = $('chkImportUseAi') && $('chkImportUseAi').checked && aiParser.isReady();
+      const isImage = /\.(jpg|jpeg|png|webp)$/i.test(file.name || '');
+
+      if (isImage && !useAi) {
+        toast('Để đọc ảnh chụp phiếu kết quả, hãy bật "Dùng AI Gemini" và nhập API Key miễn phí.', 'warning');
+        openAiSettingsModal();
+        return;
+      }
+
+      if (titleEl) {
+        titleEl.textContent = useAi
+          ? `✨ AI Gemini đang đọc & đối chiếu "${file.name}" vào bộ biến...`
+          : `Đang đọc & trích xuất dữ liệu từ "${file.name}"...`;
+      }
       try {
-        const parsed = await importer.parseUploadedFile(file);
+        const parsed = useAi
+          ? await aiParser.extractRecordsWithAI({ file, study: getActiveStudy() })
+          : await importer.parseUploadedFile(file);
         loadParsedImportData(parsed);
-        toast(`Đã đọc file "${file.name}" (${parsed.sheets[0].matrix.length - 1} dòng, ${parsed.sheets.length} bảng).`, 'success');
+        toast(
+          useAi
+            ? `✨ AI Gemini đã trích xuất ${parsed.sheets[0].matrix.length - 1} bản ghi từ "${file.name}"!`
+            : `Đã đọc file "${file.name}" (${parsed.sheets[0].matrix.length - 1} dòng, ${parsed.sheets.length} bảng).`,
+          'success'
+        );
       } catch (err) {
         if (err && err.extractedRawText) {
           $('importPasteTextarea').value = err.extractedRawText;
@@ -2261,13 +2366,24 @@
       }
     });
 
-    $('btnParsePastedData').addEventListener('click', () => {
+    $('btnParsePastedData').addEventListener('click', async () => {
+      const txt = $('importPasteTextarea').value.trim();
+      if (!txt) { toast('Vui lòng dán dữ liệu kết quả trước.', 'error'); return; }
+      const useAi = $('chkImportUseAi') && $('chkImportUseAi').checked && aiParser.isReady();
+      const btn = $('btnParsePastedData');
+      btn.disabled = true;
+      btn.textContent = useAi ? '✨ AI Gemini đang đọc...' : 'Đang phân tích...';
       try {
-        const parsed = importer.parsePastedText($('importPasteTextarea').value);
+        const parsed = useAi
+          ? await aiParser.extractRecordsWithAI({ rawText: txt, study: getActiveStudy() })
+          : importer.parsePastedText(txt);
         loadParsedImportData(parsed);
         toast(`Đã phân tích ${parsed.sheets[0].matrix.length - 1} dòng dữ liệu.`, 'success');
       } catch (err) {
         toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Phân tích & Chuyển đổi dữ liệu';
       }
     });
 
@@ -2534,12 +2650,32 @@
     async function handleCrfFileSelected(file) {
       const titleEl = $('crfDropzoneTitle');
       const prevTitle = titleEl ? titleEl.textContent : '';
-      if (titleEl) titleEl.textContent = `Đang đọc & phân tích Bệnh án "${file.name}"...`;
+      const useAi = $('chkCrfUseAi') && $('chkCrfUseAi').checked && aiParser.isReady();
+      const isImage = /\.(jpg|jpeg|png|webp)$/i.test(file.name || '');
+
+      if (isImage && !useAi) {
+        toast('Để đọc ảnh chụp bệnh án/phiếu giấy, hãy bật "Dùng AI Gemini" và nhập API Key miễn phí.', 'warning');
+        openAiSettingsModal();
+        return;
+      }
+
+      if (titleEl) {
+        titleEl.textContent = useAi
+          ? `✨ AI Gemini đang đọc hiểu cấu trúc Bệnh án "${file.name}" (khoảng 5–15 giây)...`
+          : `Đang đọc & phân tích Bệnh án "${file.name}"...`;
+      }
       try {
-        const result = await crfParser.parseCrfFile(file);
+        const result = useAi
+          ? await aiParser.extractVariablesWithAI({ file })
+          : await crfParser.parseCrfFile(file);
         loadCrfExtractionResult(result);
         if (result.variables.length) {
-          toast(`Đã nhận diện ${result.variables.length} biến số từ "${file.name}"!`, 'success');
+          toast(
+            useAi
+              ? `✨ AI Gemini đã trích xuất ${result.variables.length} biến số từ "${file.name}"!`
+              : `Đã nhận diện ${result.variables.length} biến số từ "${file.name}"!`,
+            'success'
+          );
         }
       } catch (err) {
         toast('Lỗi đọc file: ' + err.message, 'error');
@@ -2548,12 +2684,25 @@
       }
     }
 
-    $('btnParseCrfText').addEventListener('click', () => {
+    $('btnParseCrfText').addEventListener('click', async () => {
       const text = $('crfPasteTextarea').value.trim();
       if (!text) { toast('Vui lòng dán nội dung Bệnh án / Phiếu thu thập trước.', 'error'); return; }
-      const result = crfParser.parseCrfText(text);
-      loadCrfExtractionResult(result);
-      if (result.variables.length) toast(`Đã nhận diện ${result.variables.length} biến số!`, 'success');
+      const useAi = $('chkCrfUseAi') && $('chkCrfUseAi').checked && aiParser.isReady();
+      const btn = $('btnParseCrfText');
+      btn.disabled = true;
+      btn.textContent = useAi ? '✨ AI Gemini đang phân tích...' : 'Đang phân tích...';
+      try {
+        const result = useAi
+          ? await aiParser.extractVariablesWithAI({ rawText: text })
+          : crfParser.parseCrfText(text);
+        loadCrfExtractionResult(result);
+        if (result.variables.length) toast(`Đã nhận diện ${result.variables.length} biến số!`, 'success');
+      } catch (err) {
+        toast('Lỗi phân tích: ' + err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Phân tích & Sinh bảng biến';
+      }
     });
 
     $('btnCrfEditRaw').addEventListener('click', () => {
@@ -2822,6 +2971,7 @@
   /* ---------- Bootstrap ---------- */
   async function init() {
     bindEvents();
+    refreshAiIndicators();
     const urlCode = cloud.getStudyCodeFromUrl();
     const savedSession = cloud.loadActiveSession();
 

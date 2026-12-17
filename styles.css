@@ -1717,6 +1717,35 @@ body.mode-is-cloud .local-only { display: none !important; }
   font-size: 13.5px;
 }
 
+/* ---------- AI Gemini Bar & Status Dot ---------- */
+.ai-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  margin-left: 2px;
+}
+.ai-dot.ready {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.22);
+}
+.ai-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  margin-bottom: 14px;
+  background: linear-gradient(90deg, #e0f2fe 0%, #ecfdf3 100%);
+  border: 1px solid #86efac;
+  border-radius: var(--radius-sm);
+}
+.ai-mode-bar strong {
+  color: #0c4a6e;
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1100px) {
   .entry-layout { grid-template-columns: 1fr; }

@@ -108,13 +108,17 @@
     }
   }
 
+  const PUBLIC_APP_URL = 'https://drtranquy.github.io/resdata-studio/';
+
   function buildShareUrl(studyCode) {
     try {
-      const url = new URL(global.location.href);
+      const isLocal = /127\.0\.0\.1|localhost|^file:/i.test(global.location.href);
+      const base = isLocal ? PUBLIC_APP_URL : (global.location.origin + global.location.pathname);
+      const url = new URL(base);
       url.searchParams.set('study', studyCode);
       return url.toString();
     } catch (_) {
-      return `?study=${encodeURIComponent(studyCode)}`;
+      return `${PUBLIC_APP_URL}?study=${encodeURIComponent(studyCode)}`;
     }
   }
 
