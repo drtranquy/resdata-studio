@@ -45,6 +45,17 @@
           <button type="button" class="btn btn-sm btn-ghost-outline admin-only cloud-only" id="btnShareStudy">Chia sẻ</button>
           <button type="button" class="btn btn-sm btn-ghost-outline admin-only" id="btnEditStudy">Thiết lập</button>
         </div>
+
+        <!-- Sample Size Progress Tracker -->
+        <div class="sample-goal-box" id="sidebarSampleGoalBox">
+          <div class="sample-goal-head">
+            <span>Tiến độ cỡ mẫu</span>
+            <strong id="sidebarSampleGoalText">Chưa đặt</strong>
+          </div>
+          <div class="progress-track" id="sidebarSampleTrack" style="height:7px;">
+            <div class="progress-fill" id="sidebarSampleFill" style="width:0%"></div>
+          </div>
+        </div>
       </div>
 
       <!-- Main Navigation -->
@@ -228,7 +239,7 @@
 
               <div class="card tip-card">
                 <h4>Nhập nhanh từ File kết quả</h4>
-                <p style="font-size:12.5px; color:#134e4a; margin-bottom:10px;">
+                <p style="font-size:12.5px; color:#0c4a6e; margin-bottom:10px;">
                   Đã có sẵn bảng kết quả dạng <strong>Excel (.xlsx)</strong>, <strong>Word (.docx)</strong>, <strong>PDF (.pdf)</strong> hoặc <strong>CSV</strong>? Tải lên để hệ thống tự chuyển đổi và điền số liệu tự động!
                 </p>
                 <button type="button" class="btn btn-sm btn-primary btn-block" id="btnSideImportFile">
@@ -264,10 +275,13 @@
 
                 <select id="tableQualityFilter" class="select-control compact-select">
                   <option value="all">Tất cả trạng thái</option>
-                  <option value="complete">Đầy đủ thông tin</option>
-                  <option value="incomplete">Thiếu trường bắt buộc</option>
-                  <option value="partial">Có ô còn trống</option>
-                  <option value="warning">Có cảnh báo ngưỡng</option>
+                  <option value="has_issues">⚠ Sai thiết kế / Có lỗi (Tất cả)</option>
+                  <option value="out_of_range">Ngoài khoảng Min–Max (Số)</option>
+                  <option value="date_issues">Sai ngày / Quá ngày</option>
+                  <option value="required_missing">Thiếu trường bắt buộc</option>
+                  <option value="invalid_option">Sai mã hóa định tính</option>
+                  <option value="partial">Còn ô trống (tùy chọn)</option>
+                  <option value="complete">Hợp lệ &amp; đầy đủ 100%</option>
                 </select>
 
                 <div class="segmented-control" id="displayModeControl" role="group" aria-label="Chế độ hiển thị">
@@ -281,6 +295,9 @@
               </div>
             </div>
           </div>
+
+          <!-- Interactive Data Quality Audit Filter Strip -->
+          <div id="tableAuditBanner" class="audit-strip hidden"></div>
 
           <div class="card table-card">
             <div class="table-wrapper" id="dataTableWrapper"></div>
@@ -315,6 +332,9 @@
             </div>
           </div>
 
+          <!-- Interactive Data Quality Audit Filter Strip -->
+          <div id="tableAuditBanner" class="audit-strip hidden"></div>
+
           <div class="card table-card">
             <div class="table-wrapper" id="variablesTableWrapper"></div>
           </div>
@@ -331,6 +351,15 @@
           </div>
 
           <div class="kpi-grid" id="statsKpiGrid"></div>
+
+          <!-- Data Quality Audit Card -->
+          <div class="card" id="statsAuditCard" style="margin-bottom: 20px;">
+            <div class="card-header">
+              <h3>Kiểm tra Chất lượng Dữ liệu (Lọc mẫu &amp; biến sai thiết kế)</h3>
+              <span class="pill-count" id="statsAuditCountBadge">0 lỗi</span>
+            </div>
+            <div id="statsAuditContent"></div>
+          </div>
 
           <div class="card" style="margin-bottom: 20px;">
             <div class="card-header">
@@ -408,6 +437,10 @@
                       <label class="check-row">
                         <input type="checkbox" id="optIncludeStats" checked />
                         <span>Kèm sheet <strong>Thong_Ke_Mo_Ta</strong> (Mean, SD, Median, Min, Max &amp; bảng tần suất)</span>
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="optIncludeAudit" checked />
+                        <span>Kèm sheet <strong>Kiem_Tra_Loi</strong> (báo cáo các mẫu/biến vượt ngưỡng, quá ngày hoặc thiếu bắt buộc)</span>
                       </label>
                       <label class="check-row">
                         <input type="checkbox" id="optExpandMulti" checked />
@@ -578,11 +611,16 @@
               </div>
             </div>
 
-            <div class="form-grid-3">
+            <div class="form-grid-4">
               <div class="field-group">
-                <label for="newStudyVarCount">Tổng số biến khởi tạo</label>
+                <label for="newStudyTargetN">Cỡ mẫu dự kiến (N)</label>
+                <input type="number" id="newStudyTargetN" class="input-control mono" min="0" max="1000000" value="0" placeholder="VD: 100" />
+                <div class="field-help">Để <code>0</code> nếu chưa cố định cỡ mẫu.</div>
+              </div>
+              <div class="field-group">
+                <label for="newStudyVarCount">Tổng số biến</label>
                 <input type="number" id="newStudyVarCount" class="input-control mono" min="0" max="2000" value="5" />
-                <div class="field-help">Đặt <code>0</code> nếu bạn định tạo biến bằng cách tải file Excel/CSV.</div>
+                <div class="field-help">Đặt <code>0</code> nếu tạo từ file Bệnh án/Excel.</div>
               </div>
               <div class="field-group">
                 <label for="newStudyPrefix">Tiền tố Mã bản ghi</label>
@@ -753,7 +791,7 @@
           <div class="field-help" id="shareLocalhostWarning"></div>
         </div>
 
-        <div id="shareNewPinsBox" class="sub-panel hidden" style="background:#f0fdfa; border-color:#99f6e4;">
+        <div id="shareNewPinsBox" class="sub-panel hidden" style="background:#ecfdf3; border-color:#86efac;">
           <strong style="display:block; color:var(--primary); margin-bottom:6px;">Lưu lại 2 mã truy cập bạn vừa tạo:</strong>
           <div style="font-size:13px; display:flex; flex-direction:column; gap:4px;">
             <div>• Mã Quản trị (giữ kín): <code id="shareCreatedAdminPin"></code></div>
@@ -839,6 +877,24 @@
             </div>
           </div>
 
+          <!-- Date-specific validation settings -->
+          <div id="varDateSettings" class="sub-panel hidden">
+            <div class="form-grid-2">
+              <div class="field-group compact">
+                <label for="varMinDate">Từ ngày hợp lệ (Min Date)</label>
+                <input type="date" id="varMinDate" class="input-control" />
+              </div>
+              <div class="field-group compact">
+                <label for="varMaxDate">Đến ngày hợp lệ (Max Date)</label>
+                <input type="date" id="varMaxDate" class="input-control" />
+              </div>
+            </div>
+            <label class="check-row" style="margin-top:10px;">
+              <input type="checkbox" id="varNoFutureDate" checked />
+              <span><strong>Không cho phép ngày trong tương lai</strong> (cảnh báo nếu nhập quá ngày hôm nay)</span>
+            </label>
+          </div>
+
           <!-- Options settings for single/likert/multi/boolean -->
           <div id="varOptionsSettings" class="sub-panel hidden">
             <div class="options-header">
@@ -886,7 +942,7 @@
             <label for="editStudyName">Tên nghiên cứu <span class="req">*</span></label>
             <input type="text" id="editStudyName" class="input-control" required />
           </div>
-          <div class="form-grid-2">
+          <div class="form-grid-3">
             <div class="field-group">
               <label for="editStudyCode">Mã nghiên cứu</label>
               <input type="text" id="editStudyCode" class="input-control mono" readonly />
@@ -894,6 +950,10 @@
             <div class="field-group">
               <label for="editStudyPrefix">Tiền tố Mã bản ghi</label>
               <input type="text" id="editStudyPrefix" class="input-control mono" maxlength="10" />
+            </div>
+            <div class="field-group">
+              <label for="editStudyTargetN">Cỡ mẫu dự kiến (N)</label>
+              <input type="number" id="editStudyTargetN" class="input-control mono" min="0" max="1000000" placeholder="0 = không giới hạn" />
             </div>
           </div>
           <div class="field-group">

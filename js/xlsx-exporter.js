@@ -177,31 +177,31 @@
       '  <numFmt numFmtId="165" formatCode="0.0"/>',
       '</numFmts>',
       '<fonts count="4">',
-      '  <font><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>',
+      '  <font><sz val="11"/><color rgb="FF0C2D48"/><name val="Calibri"/></font>',
       '  <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>',
-      '  <font><b/><sz val="11"/><color rgb="FF0F766E"/><name val="Calibri"/></font>',
-      '  <font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>',
+      '  <font><b/><sz val="11"/><color rgb="FF0369A1"/><name val="Calibri"/></font>',
+      '  <font><b/><sz val="11"/><color rgb="FF0C2D48"/><name val="Calibri"/></font>',
       '</fonts>',
       '<fills count="5">',
       '  <fill><patternFill patternType="none"/></fill>',
       '  <fill><patternFill patternType="gray125"/></fill>',
-      '  <fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/><bgColor indexed="64"/></patternFill></fill>',
-      '  <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/><bgColor indexed="64"/></patternFill></fill>',
-      '  <fill><patternFill patternType="solid"><fgColor rgb="FFCCFBF1"/><bgColor indexed="64"/></patternFill></fill>',
+      '  <fill><patternFill patternType="solid"><fgColor rgb="FF15803D"/><bgColor indexed="64"/></patternFill></fill>',
+      '  <fill><patternFill patternType="solid"><fgColor rgb="FFF0F9FF"/><bgColor indexed="64"/></patternFill></fill>',
+      '  <fill><patternFill patternType="solid"><fgColor rgb="FFE0F2FE"/><bgColor indexed="64"/></patternFill></fill>',
       '</fills>',
       '<borders count="3">',
       '  <border><left/><right/><top/><bottom/><diagonal/></border>',
       '  <border>',
-      '    <left style="thin"><color rgb="FFE2E8F0"/></left>',
-      '    <right style="thin"><color rgb="FFE2E8F0"/></right>',
-      '    <top style="thin"><color rgb="FFE2E8F0"/></top>',
-      '    <bottom style="thin"><color rgb="FFE2E8F0"/></bottom>',
+      '    <left style="thin"><color rgb="FFBAE6FD"/></left>',
+      '    <right style="thin"><color rgb="FFBAE6FD"/></right>',
+      '    <top style="thin"><color rgb="FFBAE6FD"/></top>',
+      '    <bottom style="thin"><color rgb="FFBAE6FD"/></bottom>',
       '  </border>',
       '  <border>',
-      '    <left style="thin"><color rgb="FF0D9488"/></left>',
-      '    <right style="thin"><color rgb="FF0D9488"/></right>',
-      '    <top style="thin"><color rgb="FF0D9488"/></top>',
-      '    <bottom style="medium"><color rgb="FF115E59"/></bottom>',
+      '    <left style="thin"><color rgb="FF16A34A"/></left>',
+      '    <right style="thin"><color rgb="FF16A34A"/></right>',
+      '    <top style="thin"><color rgb="FF16A34A"/></top>',
+      '    <bottom style="medium"><color rgb="FF166534"/></bottom>',
       '  </border>',
       '</borders>',
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
@@ -615,11 +615,48 @@
     };
   }
 
+  function buildAuditSheet(study) {
+    const audit = ResData.stats.auditStudy(study);
+    const headers = ['Ma_Ban_Ghi', 'Nguoi_Nhap', 'Ma_Bien', 'Nhan_Bien', 'Gia_Tri_Hien_Tai', 'Muc_Do', 'Mo_Ta_Loi'];
+    const rows = [headers.map(h => ({ v: h, s: 1 }))];
+
+    if (audit.totalIssues === 0) {
+      rows.push([{ v: 'Không phát hiện lỗi hoặc cảnh báo nào so với thiết kế nghiên cứu!', s: 6 }]);
+    } else {
+      let rowIdx = 0;
+      audit.recordAudits.forEach(({ record, audit: recAudit }) => {
+        recAudit.issues.forEach(iss => {
+          const zebra = rowIdx++ % 2 === 1;
+          const t = zebra ? 2 : 0;
+          const b = zebra ? 7 : 6;
+          const rawStr = Array.isArray(iss.rawValue) ? iss.rawValue.join(';') : (iss.rawValue !== undefined && iss.rawValue !== null ? String(iss.rawValue) : '(Trống)');
+          rows.push([
+            { v: record.recordCode || '', s: b },
+            { v: record.enteredBy || '', s: t },
+            { v: iss.varCode, s: b },
+            { v: iss.varLabel, s: t },
+            { v: rawStr, s: t },
+            { v: iss.severity === 'error' ? 'Lỗi nghiêm trọng' : 'Cảnh báo thiết kế', s: t },
+            { v: iss.message, s: t }
+          ]);
+        });
+      });
+    }
+
+    return {
+      name: 'Kiem_Tra_Loi',
+      rows,
+      freezeHeader: true,
+      autoFilter: true
+    };
+  }
+
   function buildExportSheets(study, options) {
     const opts = Object.assign({
       formatMode: 'both', // 'both' | 'coded' | 'labeled'
       includeCodebook: true,
       includeStats: true,
+      includeAudit: true,
       expandMultiChoice: true,
       includeMetadata: true,
       missingValue: 'blank'
@@ -637,6 +674,9 @@
     }
     if (opts.includeStats) {
       sheets.push(buildSummaryStatsSheet(study));
+    }
+    if (opts.includeAudit) {
+      sheets.push(buildAuditSheet(study));
     }
     return sheets;
   }

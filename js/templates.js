@@ -60,6 +60,7 @@
       code: 'NC-THA-2026',
       description: 'Mẫu nghiên cứu Y học / Lâm sàng với biến định lượng (tuổi, BMI, huyết áp), biến định tính mã hóa số chuẩn SPSS và công thức tự tính BMI.',
       idPrefix: 'BN',
+      targetSampleSize: 50,
       createdAt: now,
       updatedAt: now,
       variables: [
@@ -107,6 +108,7 @@
           label: 'Ngày thu thập số liệu',
           section: 'I. Thông tin hành chính',
           type: 'date',
+          noFutureDate: true,
           required: true
         },
         {

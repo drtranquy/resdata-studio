@@ -31,6 +31,7 @@
     // Table state
     tableSearch: '',
     tableQualityFilter: 'all',
+    tableErrorVarFilter: '',
     tableAuthorFilter: 'all',
     tableDisplayMode: 'label',
     tableSortCol: 'recordCode',
@@ -221,17 +222,46 @@
     }
 
     const summary = stats.computeStudySummary(study);
+    const currentTotalN = isCloud() ? appState.cloudTotalRecords : summary.recordCount;
+    const targetN = Number(study.targetSampleSize) || 0;
+
     $('activeStudyTitle').textContent = study.name;
     $('activeStudyCode').textContent = study.code || study.idPrefix || 'NC';
 
+    // Update Sidebar Sample Size Progress Tracker
+    const goalBox = $('sidebarSampleGoalBox');
+    const goalText = $('sidebarSampleGoalText');
+    const goalFill = $('sidebarSampleFill');
+    const goalTrack = $('sidebarSampleTrack');
+    if (goalBox && goalText && goalFill) {
+      if (targetN > 0) {
+        const pct = Math.min(100, Math.round((currentTotalN / targetN) * 100));
+        goalText.textContent = currentTotalN >= targetN
+          ? `Đạt ${currentTotalN}/${targetN} (100%)`
+          : `${currentTotalN}/${targetN} mẫu (${pct}%)`;
+        goalFill.style.width = pct + '%';
+        goalTrack.classList.remove('hidden');
+        goalBox.classList.toggle('sample-goal-done', currentTotalN >= targetN);
+      } else {
+        goalText.textContent = `${currentTotalN} mẫu (Chưa đặt chỉ tiêu)`;
+        goalFill.style.width = '0%';
+        goalTrack.classList.add('hidden');
+        goalBox.classList.remove('sample-goal-done');
+      }
+    }
+
+    const sampleProgressStr = targetN > 0
+      ? `${currentTotalN}/${targetN} mẫu (${Math.min(100, Math.round((currentTotalN / targetN) * 100))}%)`
+      : `${summary.recordCount} mẫu`;
+
     if (isCloud() && !isAdmin()) {
       $('activeStudyMeta').textContent =
-        `Của bạn: ${summary.recordCount} mẫu • Toàn nhóm: ${appState.cloudTotalRecords} mẫu • ${summary.variableCount} biến số`;
+        `Của bạn: ${summary.recordCount} mẫu • Tiến độ nhóm: ${sampleProgressStr} • ${summary.variableCount} biến số`;
     } else {
       const accessTag = isCloud() ? (study.requirePin === false ? ' • Truy cập mở' : ' • Có mật khẩu') : ' • Cục bộ';
       $('activeStudyMeta').textContent =
-        `${summary.recordCount} mẫu • ${summary.variableCount} biến số • ${summary.completionRate}% hoàn thiện${accessTag}` +
-        (summary.warningRecords > 0 ? ` • ${summary.warningRecords} cảnh báo ngưỡng` : '');
+        `${sampleProgressStr} • ${summary.variableCount} biến số • ${summary.completionRate}% hoàn thiện${accessTag}` +
+        (summary.issueRecords > 0 ? ` • ⚠ ${summary.issueRecords} mẫu cần kiểm tra` : '');
     }
 
     $('navBadgeRecords').textContent = summary.recordCount;
@@ -1011,10 +1041,12 @@
             </label>`;
         }).join('') + `</div>`;
     } else if (v.type === 'date') {
-      const invalidCls = err ? ' is-invalid' : '';
+      const invalidCls = err ? ' is-invalid' : (warn ? ' is-warning' : '');
+      const minAttr = v.minDate ? ` min="${esc(v.minDate)}"` : '';
+      const maxAttr = v.maxDate ? ` max="${esc(v.maxDate)}"` : (v.noFutureDate ? ` max="${esc(stats.getTodayIso())}"` : '');
       controlHtml = `
         <div class="input-with-unit">
-          <input type="date" id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" value="${esc(val || '')}" />
+          <input type="date" id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" value="${esc(val || '')}"${minAttr}${maxAttr} />
           <button type="button" class="input-unit" style="cursor:pointer;" data-set-today="${esc(v.code)}" title="Điền ngày hôm nay">Hôm nay</button>
         </div>`;
     } else if (v.type === 'textarea') {
@@ -1060,15 +1092,11 @@
     const errEl = document.querySelector(`[data-msg-for="${variable.code}"]`);
     const warnEl = document.querySelector(`[data-warn-for="${variable.code}"]`);
 
-    if (!stats.isEmptyValue(val) && variable.type === 'number') {
-      const n = stats.toNumber(val);
-      if (!Number.isFinite(n)) appState.draftErrors[variable.code] = 'Giá trị phải là số hợp lệ';
-      else {
-        if (variable.min !== undefined && variable.min !== '' && variable.min !== null && n < Number(variable.min)) {
-          appState.draftWarnings[variable.code] = `Thấp hơn ngưỡng tối thiểu (${variable.min})`;
-        } else if (variable.max !== undefined && variable.max !== '' && variable.max !== null && n > Number(variable.max)) {
-          appState.draftWarnings[variable.code] = `Cao hơn ngưỡng tối đa (${variable.max})`;
-        }
+    if (!stats.isEmptyValue(val)) {
+      const issue = stats.auditCellValue(variable, val);
+      if (issue) {
+        if (issue.severity === 'error') appState.draftErrors[variable.code] = issue.message;
+        else appState.draftWarnings[variable.code] = issue.message;
       }
     }
 
@@ -1299,10 +1327,47 @@
     authorSelect.innerHTML = `<option value="all">Tất cả người nhập (${authors.length})</option>` +
       authors.map(a => `<option value="${esc(a)}" ${a === prevAuthor ? 'selected' : ''}>${esc(a)}</option>`).join('');
 
+    const studyAudit = stats.auditStudy(study);
+    const auditBanner = $('tableAuditBanner');
+    if (auditBanner) {
+      if (studyAudit.recordsWithIssues > 0) {
+        auditBanner.classList.remove('hidden');
+        const allErrActive = appState.tableQualityFilter === 'has_issues' && !appState.tableErrorVarFilter;
+        const pillsHtml = [
+          `<button type="button" class="audit-pill${allErrActive ? ' active' : ''}" data-audit-filter="all_issues">Tất cả mẫu lỗi (${studyAudit.recordsWithIssues})</button>`,
+          ...studyAudit.variableSummaries.map(vs => {
+            const active = appState.tableErrorVarFilter === vs.varCode;
+            return `<button type="button" class="audit-pill${active ? ' active' : ''}" data-audit-var="${esc(vs.varCode)}" title="${esc(vs.varLabel)}">${esc(vs.varCode)}: ${vs.count} lỗi</button>`;
+          }),
+          (appState.tableErrorVarFilter || appState.tableQualityFilter !== 'all')
+            ? `<button type="button" class="btn btn-xs btn-secondary" data-audit-filter="reset">Hiện lại tất cả</button>`
+            : ''
+        ].join('');
+
+        auditBanner.innerHTML = `
+          <div class="audit-strip-header">
+            <div><strong>&#9888; Phát hiện ${studyAudit.recordsWithIssues} mẫu có sai lệch so với thiết kế nghiên cứu</strong> (${studyAudit.totalIssues} lỗi chi tiết — bấm vào tên biến bên dưới để lọc ngay):</div>
+          </div>
+          <div class="audit-var-pills">${pillsHtml}</div>`;
+      } else {
+        auditBanner.classList.add('hidden');
+        appState.tableErrorVarFilter = '';
+      }
+    }
+
     const qLower = appState.tableSearch.trim().toLowerCase();
     let filtered = records.filter(rec => {
-      const quality = stats.getRecordQuality(study, rec);
-      if (appState.tableQualityFilter !== 'all' && quality.status !== appState.tableQualityFilter) return false;
+      const q = stats.auditRecord(study, rec);
+      const f = appState.tableQualityFilter;
+      if (f === 'has_issues' && !q.hasIssues) return false;
+      if (f === 'out_of_range' && q.rangeWarnings === 0) return false;
+      if (f === 'date_issues' && q.dateIssues === 0) return false;
+      if (f === 'required_missing' && q.missingRequired === 0) return false;
+      if (f === 'invalid_option' && q.optionIssues === 0) return false;
+      if (f === 'partial' && q.status !== 'partial') return false;
+      if (f === 'complete' && q.status !== 'complete') return false;
+      if (appState.tableErrorVarFilter && !q.issueByVar[appState.tableErrorVarFilter]) return false;
+
       if (appState.tableAuthorFilter !== 'all' && (rec.enteredBy || '') !== appState.tableAuthorFilter) return false;
       if (!qLower) return true;
       if (String(rec.recordCode || '').toLowerCase().includes(qLower)) return true;
@@ -1386,25 +1451,25 @@
     };
 
     const tbody = filtered.length ? `<tbody>` + filtered.map(rec => {
-      const q = stats.getRecordQuality(study, rec);
+      const q = stats.auditRecord(study, rec);
       const st = statusMeta[q.status] || statusMeta.complete;
+      const statusText = q.hasIssues ? `⚠ ${q.issueCount} lỗi` : st.text;
+      const statusTitle = q.hasIssues ? q.issues.map(i => `• ${i.varCode}: ${i.message}`).join('\n') : st.text;
       const checked = validSelected.has(rec.id);
 
       const cells = vars.map(v => {
         const raw = rec.values ? rec.values[v.code] : undefined;
         const empty = stats.isEmptyValue(raw);
         const formatted = empty ? '—' : stats.formatCellDisplay(v, raw, appState.tableDisplayMode);
+        const cellIssue = q.issueByVar[v.code];
         let cls = [];
         if (v.type === 'number') cls.push('num-cell');
         if (empty) cls.push('cell-missing');
-        else if (v.type === 'number') {
-          const n = stats.toNumber(raw);
-          if (Number.isFinite(n)) {
-            if ((v.min !== undefined && v.min !== '' && v.min !== null && n < Number(v.min)) ||
-                (v.max !== undefined && v.max !== '' && v.max !== null && n > Number(v.max))) cls.push('cell-warn');
-          }
+        if (cellIssue) {
+          cls.push(cellIssue.severity === 'error' ? 'cell-error' : 'cell-warn');
         }
-        return `<td class="${cls.join(' ')}" style="white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis;" title="${esc(formatted)}">${esc(formatted)}</td>`;
+        const tip = cellIssue ? `⚠ ${cellIssue.message} (Giá trị: ${formatted})` : formatted;
+        return `<td class="${cls.join(' ')}" style="white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis;" title="${esc(tip)}">${esc(formatted)}</td>`;
       }).join('');
 
       return `
@@ -1412,7 +1477,7 @@
           <td class="sticky-col-left"><input type="checkbox" class="row-select-chk" data-rec-id="${esc(rec.id)}" ${checked ? 'checked' : ''} /></td>
           <td class="mono" style="font-weight:700; white-space:nowrap;">${esc(rec.recordCode)}</td>
           <td style="white-space:nowrap;">${esc(rec.enteredBy || '—')}</td>
-          <td><span class="quality-badge ${st.cls}">${st.text}</span></td>
+          <td><span class="quality-badge ${st.cls}" title="${esc(statusTitle)}">${esc(statusText)}</span></td>
           ${cells}
           <td class="sticky-col-right" style="text-align:right; white-space:nowrap;">
             <button type="button" class="btn-icon" data-row-edit="${esc(rec.id)}" title="Chỉnh sửa">&#9998;</button>
@@ -1489,6 +1554,12 @@
         if (v.max !== undefined && v.max !== '' && v.max !== null) parts.push(`Max: ${v.max}`);
         if (v.formula) parts.push(`Công thức: ${v.formula}`);
         detail = parts.join(' • ') || 'Số tự do';
+      } else if (v.type === 'date') {
+        const parts = [];
+        if (v.minDate) parts.push(`Từ ${v.minDate}`);
+        if (v.maxDate) parts.push(`Đến ${v.maxDate}`);
+        if (v.noFutureDate) parts.push('Không quá hôm nay');
+        detail = parts.join(' • ') || 'Ngày tự do';
       } else if (v.options && v.options.length) {
         detail = v.options.map(o => `${o.code}=${o.label}`).join('; ');
       } else {
@@ -1618,6 +1689,9 @@
     $('varMax').value = (v && v.max !== undefined && v.max !== null) ? v.max : '';
     $('varDecimals').value = (v && v.decimals !== undefined) ? v.decimals : 2;
     $('varFormula').value = v ? (v.formula || '') : '';
+    $('varMinDate').value = v ? (v.minDate || '') : '';
+    $('varMaxDate').value = v ? (v.maxDate || '') : '';
+    $('varNoFutureDate').checked = v ? !!v.noFutureDate : true;
     $('varHelp').value = v ? (v.helpText || '') : '';
     $('varRequired').checked = v ? !!v.required : false;
 
@@ -1633,8 +1707,10 @@
   function toggleVariableTypePanels() {
     const t = $('varType').value;
     const isNum = t === 'number';
+    const isDate = t === 'date';
     const hasOpts = t === 'single' || t === 'likert' || t === 'multi' || t === 'boolean';
     $('varNumberSettings').classList.toggle('hidden', !isNum);
+    $('varDateSettings').classList.toggle('hidden', !isDate);
     $('varOptionsSettings').classList.toggle('hidden', !hasOpts);
 
     if (t === 'boolean' && !appState.editingVarId) {
@@ -1684,6 +1760,10 @@
       varData.max = $('varMax').value !== '' ? Number($('varMax').value) : '';
       varData.decimals = $('varDecimals').value !== '' ? parseInt($('varDecimals').value, 10) : 2;
       varData.formula = $('varFormula').value.trim();
+    } else if (type === 'date') {
+      varData.minDate = $('varMinDate').value || '';
+      varData.maxDate = $('varMaxDate').value || '';
+      varData.noFutureDate = $('varNoFutureDate').checked;
     } else if (type === 'single' || type === 'likert' || type === 'multi' || type === 'boolean') {
       const rows = Array.from($('varOptionsList').querySelectorAll('.option-editor-row'));
       const opts = rows.map(row => ({
@@ -1725,12 +1805,61 @@
     const study = getActiveStudy();
     if (!study) return;
     const summary = stats.computeStudySummary(study);
+    const audit = stats.auditStudy(study);
+    const targetN = Number(study.targetSampleSize) || 0;
+    const samplePct = targetN > 0 ? Math.min(100, Math.round((summary.recordCount / targetN) * 100)) : 0;
 
     $('statsKpiGrid').innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">Tổng cỡ mẫu (N)</div><div class="kpi-value">${summary.recordCount}</div><div class="kpi-sub">Bản ghi toàn nghiên cứu</div></div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tiến độ cỡ mẫu (N)</div>
+        <div class="kpi-value">${summary.recordCount}${targetN > 0 ? ` <span style="font-size:16px; font-weight:600; color:var(--text-muted);">/ ${targetN}</span>` : ''}</div>
+        ${targetN > 0
+          ? `<div class="progress-track" style="margin-top:8px; height:7px;"><div class="progress-fill" style="width:${samplePct}%"></div></div><div class="kpi-sub">Đạt ${samplePct}% cỡ mẫu mục tiêu</div>`
+          : `<div class="kpi-sub">Chưa đặt cỡ mẫu mục tiêu (cài trong Thiết lập)</div>`}
+      </div>
       <div class="kpi-card"><div class="kpi-label">Tỷ lệ hoàn thiện dữ liệu</div><div class="kpi-value" style="color:var(--primary);">${summary.completionRate}%</div><div class="kpi-sub">Trên tổng số ${summary.recordCount * summary.variableCount} ô dữ liệu</div></div>
       <div class="kpi-card"><div class="kpi-label">Tổng số biến số</div><div class="kpi-value">${summary.variableCount}</div><div class="kpi-sub">${summary.numericSummaries.length} định lượng/thang điểm • ${summary.categoricalSummaries.length} định tính</div></div>
-      <div class="kpi-card"><div class="kpi-label">Cần kiểm tra lại</div><div class="kpi-value" style="color:${(summary.incompleteRecords + summary.warningRecords) > 0 ? 'var(--warning)' : 'var(--success)'};">${summary.incompleteRecords + summary.warningRecords}</div><div class="kpi-sub">${summary.incompleteRecords} thiếu bắt buộc • ${summary.warningRecords} cảnh báo ngưỡng</div></div>`;
+      <div class="kpi-card"><div class="kpi-label">Mẫu sai thiết kế / Cần sửa</div><div class="kpi-value" style="color:${audit.recordsWithIssues > 0 ? 'var(--warning)' : 'var(--success)'};">${audit.recordsWithIssues}</div><div class="kpi-sub">${audit.totalIssues} lỗi chi tiết trên ${audit.variableSummaries.length} biến</div></div>`;
+
+    // Render Data Quality Audit Card
+    $('statsAuditCountBadge').textContent = audit.totalIssues > 0
+      ? `${audit.recordsWithIssues} mẫu • ${audit.totalIssues} lỗi`
+      : 'Hợp lệ 100%';
+    const auditContent = $('statsAuditContent');
+    if (audit.totalIssues === 0) {
+      auditContent.innerHTML = `<div class="audit-clean-box">&#10004; Tất cả ${summary.recordCount} bản ghi đều hợp lệ 100% theo quy tắc thiết kế nghiên cứu (ngưỡng Min–Max, khoảng ngày tháng, mã hóa và trường bắt buộc).</div>`;
+    } else {
+      const varPills = audit.variableSummaries.map(vs =>
+        `<button type="button" class="audit-pill" data-stats-jump-var="${esc(vs.varCode)}">${esc(vs.varCode)} (${esc(vs.varLabel)}): ${vs.count} lỗi</button>`
+      ).join('');
+      const detailRows = [];
+      audit.recordAudits.forEach(({ record, audit: recAudit }) => {
+        recAudit.issues.forEach(iss => {
+          const valStr = Array.isArray(iss.rawValue) ? iss.rawValue.join(';') : (iss.rawValue !== undefined && iss.rawValue !== null && iss.rawValue !== '' ? String(iss.rawValue) : '(Trống)');
+          detailRows.push(`
+            <tr>
+              <td class="mono" style="font-weight:700;">${esc(record.recordCode)}</td>
+              <td>${esc(record.enteredBy || '—')}</td>
+              <td><code style="font-weight:700;">${esc(iss.varCode)}</code> <span class="muted">${esc(iss.varLabel)}</span></td>
+              <td class="mono">${esc(valStr)}</td>
+              <td><span class="quality-badge ${iss.severity === 'error' ? 'q-incomplete' : 'q-warning'}">${esc(iss.message)}</span></td>
+              <td style="text-align:right;"><button type="button" class="btn btn-xs btn-secondary" data-audit-edit="${esc(record.id)}">Sửa ngay</button></td>
+            </tr>`);
+        });
+      });
+
+      auditContent.innerHTML = `
+        <div style="padding:12px 18px; border-bottom:1px solid var(--border); background:#fffbeb;">
+          <div style="font-size:12.5px; font-weight:600; color:#92400e; margin-bottom:7px;">Các biến đang phát sinh lỗi (bấm để lọc trực tiếp trên Bảng dữ liệu):</div>
+          <div class="audit-var-pills">${varPills}</div>
+        </div>
+        <div class="table-wrapper" style="max-height:300px;">
+          <table class="data-table">
+            <thead><tr><th>Mã mẫu</th><th>Người nhập</th><th>Biến bị lỗi</th><th>Giá trị đã nhập</th><th>Chi tiết sai lệch</th><th style="text-align:right;">Xử lý</th></tr></thead>
+            <tbody>${detailRows.join('')}</tbody>
+          </table>
+        </div>`;
+    }
 
     const numWrap = $('numericStatsWrapper');
     if (!summary.numericSummaries.length) {
@@ -1778,6 +1907,7 @@
       formatMode: formatRadio ? formatRadio.value : 'both',
       includeCodebook: $('optIncludeCodebook').checked,
       includeStats: $('optIncludeStats').checked,
+      includeAudit: $('optIncludeAudit') ? $('optIncludeAudit').checked : true,
       expandMultiChoice: $('optExpandMulti').checked,
       includeMetadata: $('optIncludeMeta').checked,
       missingValue: $('optMissingValue').value
@@ -1817,8 +1947,8 @@
         const isObj = cell && typeof cell === 'object' && 'v' in cell;
         const val = isObj ? cell.v : cell;
         const st = isObj ? cell.s : 0;
-        if (st === 1) return `<th style="background:#0f766e; color:#fff; font-weight:700; white-space:nowrap;">${esc(val)}</th>`;
-        if (st === 5) return `<td style="background:#ccfbf1; color:#0f766e; font-weight:700;">${esc(val)}</td>`;
+        if (st === 1) return `<th style="background:#15803d; color:#fff; font-weight:700; white-space:nowrap;">${esc(val)}</th>`;
+        if (st === 5) return `<td style="background:#e0f2fe; color:#0369a1; font-weight:700;">${esc(val)}</td>`;
         const isNum = typeof val === 'number';
         return `<td class="${isNum ? 'num-cell' : ''}" style="${st === 6 || st === 7 ? 'font-weight:600;' : ''}">${esc(val)}</td>`;
       }).join('') + `</tr>`;
@@ -1848,6 +1978,7 @@
     $('editStudyName').value = study.name || '';
     $('editStudyCode').value = study.code || '';
     $('editStudyPrefix').value = study.idPrefix || 'NC';
+    $('editStudyTargetN').value = Number(study.targetSampleSize) || 0;
     $('editStudyDesc').value = study.description || '';
     $('editNewEntryPin').value = '';
     $('editNewAdminPin').value = '';
@@ -1897,6 +2028,7 @@
     $('btnShareStudy').addEventListener('click', () => openShareModal(null));
     $('btnTopShare').addEventListener('click', () => openShareModal(null));
     $('btnEditStudy').addEventListener('click', openEditStudyModal);
+    $('sidebarSampleGoalBox').addEventListener('click', () => { if (isAdmin()) openEditStudyModal(); });
     $('btnSyncCloud').addEventListener('click', () => syncActiveCloudStudy(true));
 
     // Open Smart Importer buttons (everywhere!)
@@ -1996,12 +2128,12 @@
       const name = $('newStudyName').value.trim();
       const code = $('newStudyCode').value.trim();
       const idPrefix = $('newStudyPrefix').value.trim() || 'NC';
+      const targetSampleSize = Math.max(0, parseInt($('newStudyTargetN').value || '0', 10) || 0);
       const description = $('newStudyDesc').value.trim();
       const varCount = Math.max(0, Math.min(2000, parseInt($('newStudyVarCount').value || '0', 10) || 0));
       const initialVars = generatePlaceholderVariables(varCount, []);
 
       if (storageMode === 'local') {
-        // Create new LOCAL study cleanly!
         if (!appState.localData) appState.localData = storage.loadState();
         const now = new Date().toISOString();
         const newLocal = {
@@ -2010,6 +2142,7 @@
           code: code || ('NC-' + new Date().getFullYear()),
           description,
           idPrefix,
+          targetSampleSize,
           createdAt: now,
           updatedAt: now,
           variables: initialVars,
@@ -2051,7 +2184,8 @@
           adminPin,
           entryPin,
           creatorName,
-          initialRecords: []
+          initialRecords: [],
+          targetSampleSize
         });
 
         await connectToCloudStudy({
@@ -2279,7 +2413,42 @@
 
     /* ----- Data Table Events ----- */
     $('tableSearch').addEventListener('input', (e) => { appState.tableSearch = e.target.value; renderTableView(); });
-    $('tableQualityFilter').addEventListener('change', (e) => { appState.tableQualityFilter = e.target.value; renderTableView(); });
+    $('tableQualityFilter').addEventListener('change', (e) => {
+      appState.tableQualityFilter = e.target.value;
+      if (e.target.value === 'all') appState.tableErrorVarFilter = '';
+      renderTableView();
+    });
+    $('tableAuditBanner').addEventListener('click', (e) => {
+      const varPill = e.target.closest('[data-audit-var]');
+      if (varPill) {
+        const vc = varPill.dataset.auditVar;
+        appState.tableErrorVarFilter = appState.tableErrorVarFilter === vc ? '' : vc;
+        appState.tableQualityFilter = appState.tableErrorVarFilter ? 'has_issues' : 'all';
+        $('tableQualityFilter').value = appState.tableQualityFilter;
+        renderTableView();
+        return;
+      }
+      const filtBtn = e.target.closest('[data-audit-filter]');
+      if (filtBtn) {
+        const action = filtBtn.dataset.auditFilter;
+        appState.tableErrorVarFilter = '';
+        appState.tableQualityFilter = action === 'all_issues' ? 'has_issues' : 'all';
+        $('tableQualityFilter').value = appState.tableQualityFilter;
+        renderTableView();
+      }
+    });
+    $('statsAuditContent').addEventListener('click', (e) => {
+      const jumpBtn = e.target.closest('[data-stats-jump-var]');
+      if (jumpBtn) {
+        appState.tableErrorVarFilter = jumpBtn.dataset.statsJumpVar;
+        appState.tableQualityFilter = 'has_issues';
+        $('tableQualityFilter').value = 'has_issues';
+        switchTab('table');
+        return;
+      }
+      const editBtn = e.target.closest('[data-audit-edit]');
+      if (editBtn) loadRecordForEditing(editBtn.dataset.auditEdit);
+    });
     $('tableAuthorFilter').addEventListener('change', (e) => { appState.tableAuthorFilter = e.target.value; renderTableView(); });
     $('displayModeControl').addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
@@ -2502,8 +2671,9 @@
     ]));
 
     /* ----- Export & Backup Events ----- */
-    ['exportFormatRadios', 'optIncludeCodebook', 'optIncludeStats', 'optExpandMulti', 'optIncludeMeta', 'optMissingValue'].forEach(id => {
-      $(id).addEventListener('change', renderExportPreview);
+    ['exportFormatRadios', 'optIncludeCodebook', 'optIncludeStats', 'optIncludeAudit', 'optExpandMulti', 'optIncludeMeta', 'optMissingValue'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('change', renderExportPreview);
     });
     $('previewSheetTabs').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-preview-sheet]');
@@ -2549,6 +2719,7 @@
       const study = getActiveStudy();
       const name = $('editStudyName').value.trim() || study.name;
       const idPrefix = $('editStudyPrefix').value.trim() || 'NC';
+      const targetSampleSize = Math.max(0, parseInt($('editStudyTargetN').value || '0', 10) || 0);
       const description = $('editStudyDesc').value.trim();
 
       $('btnSaveStudySettings').disabled = true;
@@ -2561,6 +2732,7 @@
             studyCode: appState.cloudSession.studyCode,
             adminPin: appState.cloudSession.pin,
             name, description, idPrefix,
+            targetSampleSize,
             requirePin,
             newEntryPin,
             newAdminPin
@@ -2568,6 +2740,7 @@
           study.name = res.study.name;
           study.description = res.study.description;
           study.idPrefix = res.study.idPrefix;
+          study.targetSampleSize = res.study.targetSampleSize;
           study.requirePin = res.study.requirePin;
           if (!requirePin) {
             appState.cloudSession.pin = '';
@@ -2585,11 +2758,13 @@
         } else {
           study.name = name;
           study.idPrefix = idPrefix;
+          study.targetSampleSize = targetSampleSize;
           study.description = description;
           persistLocal();
         }
         closeModal('editStudyModalBackdrop');
         renderShell();
+        if (appState.activeTab === 'stats') renderStatsView();
         toast('Đã cập nhật thiết lập nghiên cứu.', 'success');
       } catch (err) {
         toast('Lỗi cập nhật: ' + err.message, 'error');

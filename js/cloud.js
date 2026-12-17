@@ -120,7 +120,7 @@
 
   /* ---------- High-Level Cloud Operations ---------- */
   async function createCloudStudy({
-    name, code, description, idPrefix, variables, requirePin, adminPin, entryPin, creatorName, initialRecords
+    name, code, description, idPrefix, variables, requirePin, adminPin, entryPin, creatorName, initialRecords, targetSampleSize
   }) {
     return callRpc('rpc_create_study', {
       p_name: name,
@@ -132,7 +132,8 @@
       p_admin_pin: adminPin || '',
       p_entry_pin: entryPin || '',
       p_creator_name: creatorName || '',
-      p_initial_records: initialRecords || []
+      p_initial_records: initialRecords || [],
+      p_target_sample_size: Number.isFinite(Number(targetSampleSize)) ? Math.max(0, parseInt(targetSampleSize, 10)) : 0
     });
   }
 
@@ -174,7 +175,7 @@
   }
 
   async function updateCloudStudy({
-    studyCode, adminPin, name, description, idPrefix, variables, renameVarFrom, renameVarTo, requirePin, newEntryPin, newAdminPin
+    studyCode, adminPin, name, description, idPrefix, variables, renameVarFrom, renameVarTo, requirePin, newEntryPin, newAdminPin, targetSampleSize
   }) {
     return callRpc('rpc_update_study', {
       p_study_code: studyCode,
@@ -187,7 +188,8 @@
       p_rename_var_to: renameVarTo || null,
       p_require_pin: requirePin !== undefined ? requirePin : null,
       p_new_entry_pin: newEntryPin || null,
-      p_new_admin_pin: newAdminPin || null
+      p_new_admin_pin: newAdminPin || null,
+      p_target_sample_size: targetSampleSize !== undefined && targetSampleSize !== null ? Math.max(0, parseInt(targetSampleSize, 10) || 0) : null
     });
   }
 

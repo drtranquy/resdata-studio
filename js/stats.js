@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ResData Studio — Statistics, Validation & Formula Engine
+   ResData Studio — Statistics, Validation, Data Quality Audit & Formula Engine
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -18,13 +18,16 @@
     return Number.isFinite(n) ? n : NaN;
   }
 
+  function getTodayIso() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
   /**
    * Safe arithmetic formula evaluator for computed variables (e.g. BMI)
-   * Only allows variable identifiers, numbers, +, -, *, /, (, ), whitespace
    */
   function evaluateFormula(formula, valuesObj) {
     if (!formula || typeof formula !== 'string') return null;
-    // Replace variable names with numeric values
     let hasMissing = false;
     const replaced = formula.replace(/[A-Za-z_][A-Za-z0-9_]*/g, function (ident) {
       const v = toNumber(valuesObj[ident]);
@@ -35,14 +38,10 @@
       return '(' + v + ')';
     });
     if (hasMissing) return null;
-    // Strict whitelist check: only digits, decimal points, arithmetic ops, parens, whitespace
     if (!/^[0-9+\-*/().\s]+$/.test(replaced)) return null;
     try {
       const result = Function('"use strict"; return (' + replaced + ');')();
-      if (typeof result === 'number' && Number.isFinite(result)) {
-        return result;
-      }
-      return null;
+      return (typeof result === 'number' && Number.isFinite(result)) ? result : null;
     } catch (_) {
       return null;
     }
@@ -56,7 +55,6 @@
   }
 
   function formatCellDisplay(variable, value, mode) {
-    // mode: 'label' | 'code' | 'both'
     if (isEmptyValue(value)) return '';
     if (variable.type === 'single' || variable.type === 'likert' || variable.type === 'boolean') {
       const lbl = getOptionLabel(variable, value);
@@ -82,32 +80,128 @@
     return String(value);
   }
 
+  /**
+   * Inspect a single cell against the variable's research design rules.
+   * Returns null if valid, or { severity: 'error' | 'warning', kind, message }
+   * kinds: 'required_missing' | 'invalid_number' | 'out_of_range' | 'date_invalid' | 'date_future' | 'date_out_of_range' | 'invalid_option'
+   */
+  function auditCellValue(v, val) {
+    const empty = isEmptyValue(val);
+    if (empty) {
+      if (v.required) {
+        return {
+          severity: 'error',
+          kind: 'required_missing',
+          message: 'Thiếu trường bắt buộc'
+        };
+      }
+      return null;
+    }
+
+    if (v.type === 'number') {
+      const num = toNumber(val);
+      if (!Number.isFinite(num)) {
+        return {
+          severity: 'error',
+          kind: 'invalid_number',
+          message: `Giá trị "${val}" không phải số hợp lệ`
+        };
+      }
+      if (v.min !== undefined && v.min !== '' && v.min !== null && num < Number(v.min)) {
+        return {
+          severity: 'warning',
+          kind: 'out_of_range',
+          message: `${num} thấp hơn ngưỡng tối thiểu (${v.min})`
+        };
+      }
+      if (v.max !== undefined && v.max !== '' && v.max !== null && num > Number(v.max)) {
+        return {
+          severity: 'warning',
+          kind: 'out_of_range',
+          message: `${num} vượt ngưỡng tối đa (${v.max})`
+        };
+      }
+      return null;
+    }
+
+    if (v.type === 'date') {
+      const s = String(val).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s))) {
+        return {
+          severity: 'error',
+          kind: 'date_invalid',
+          message: `Ngày "${s}" không đúng định dạng YYYY-MM-DD`
+        };
+      }
+      const today = getTodayIso();
+      if (v.noFutureDate && s > today) {
+        return {
+          severity: 'warning',
+          kind: 'date_future',
+          message: `Quá ngày hôm nay (${s} > ${today})`
+        };
+      }
+      if (v.minDate && s < v.minDate) {
+        return {
+          severity: 'warning',
+          kind: 'date_out_of_range',
+          message: `Trước ngày cho phép (${s} < ${v.minDate})`
+        };
+      }
+      if (v.maxDate && s > v.maxDate) {
+        return {
+          severity: 'warning',
+          kind: 'date_out_of_range',
+          message: `Quá ngày kết thúc cho phép (${s} > ${v.maxDate})`
+        };
+      }
+      return null;
+    }
+
+    if (v.type === 'single' || v.type === 'likert' || v.type === 'boolean') {
+      const opts = v.options || [];
+      if (opts.length > 0) {
+        const validCodes = new Set(opts.map(o => String(o.code)));
+        if (!validCodes.has(String(val))) {
+          return {
+            severity: 'warning',
+            kind: 'invalid_option',
+            message: `Giá trị "${val}" không thuộc bảng mã hóa {${Array.from(validCodes).join(', ')}}`
+          };
+        }
+      }
+      return null;
+    }
+
+    if (v.type === 'multi') {
+      const opts = v.options || [];
+      if (opts.length > 0) {
+        const validCodes = new Set(opts.map(o => String(o.code)));
+        const arr = Array.isArray(val) ? val : String(val).split(';').map(s => s.trim()).filter(Boolean);
+        const bad = arr.filter(c => !validCodes.has(String(c)));
+        if (bad.length > 0) {
+          return {
+            severity: 'warning',
+            kind: 'invalid_option',
+            message: `Mã "${bad.join(', ')}" không thuộc danh sách lựa chọn`
+          };
+        }
+      }
+      return null;
+    }
+
+    return null;
+  }
+
   function validateRecord(study, values) {
     const errors = {};
     const warnings = {};
 
     (study.variables || []).forEach(v => {
-      const val = values[v.code];
-      const empty = isEmptyValue(val);
-
-      if (v.required && empty) {
-        errors[v.code] = 'Trường bắt buộc chưa nhập';
-        return;
-      }
-
-      if (!empty && v.type === 'number') {
-        const num = toNumber(val);
-        if (!Number.isFinite(num)) {
-          errors[v.code] = 'Giá trị phải là số hợp lệ';
-        } else {
-          if (v.min !== undefined && v.min !== '' && v.min !== null && num < Number(v.min)) {
-            warnings[v.code] = `Thấp hơn ngưỡng tối thiểu (${v.min})`;
-          }
-          if (v.max !== undefined && v.max !== '' && v.max !== null && num > Number(v.max)) {
-            warnings[v.code] = `Cao hơn ngưỡng tối đa (${v.max})`;
-          }
-        }
-      }
+      const issue = auditCellValue(v, values[v.code]);
+      if (!issue) return;
+      if (issue.severity === 'error') errors[v.code] = issue.message;
+      else warnings[v.code] = issue.message;
     });
 
     return {
@@ -118,38 +212,110 @@
     };
   }
 
-  function getRecordQuality(study, record) {
+  function auditRecord(study, record) {
     const vars = study.variables || [];
-    if (!vars.length) return { filled: 0, total: 0, pct: 100, missingRequired: 0, rangeWarnings: 0, status: 'complete' };
+    const issues = []; // [{ varCode, varLabel, severity, kind, message, rawValue }]
+    const issueByVar = {};
 
     let filled = 0;
     let missingRequired = 0;
     let rangeWarnings = 0;
+    let dateIssues = 0;
+    let optionIssues = 0;
+    let invalidNumbers = 0;
 
     vars.forEach(v => {
       const val = record.values ? record.values[v.code] : undefined;
-      const empty = isEmptyValue(val);
-      if (!empty) {
-        filled++;
-        if (v.type === 'number') {
-          const num = toNumber(val);
-          if (Number.isFinite(num)) {
-            if (v.min !== undefined && v.min !== '' && v.min !== null && num < Number(v.min)) rangeWarnings++;
-            if (v.max !== undefined && v.max !== '' && v.max !== null && num > Number(v.max)) rangeWarnings++;
-          }
-        }
-      } else if (v.required) {
-        missingRequired++;
+      if (!isEmptyValue(val)) filled++;
+
+      const issue = auditCellValue(v, val);
+      if (issue) {
+        const full = {
+          varCode: v.code,
+          varLabel: v.label,
+          severity: issue.severity,
+          kind: issue.kind,
+          message: issue.message,
+          rawValue: val
+        };
+        issues.push(full);
+        issueByVar[v.code] = full;
+
+        if (issue.kind === 'required_missing') missingRequired++;
+        else if (issue.kind === 'out_of_range') rangeWarnings++;
+        else if (issue.kind === 'date_future' || issue.kind === 'date_out_of_range' || issue.kind === 'date_invalid') dateIssues++;
+        else if (issue.kind === 'invalid_option') optionIssues++;
+        else if (issue.kind === 'invalid_number') invalidNumbers++;
       }
     });
 
-    const pct = Math.round((filled / vars.length) * 100);
+    const pct = vars.length ? Math.round((filled / vars.length) * 100) : 100;
     let status = 'complete';
-    if (missingRequired > 0) status = 'incomplete';
-    else if (rangeWarnings > 0) status = 'warning';
+    if (missingRequired > 0 || invalidNumbers > 0) status = 'incomplete';
+    else if (issues.length > 0) status = 'warning';
     else if (filled < vars.length) status = 'partial';
 
-    return { filled, total: vars.length, pct, missingRequired, rangeWarnings, status };
+    return {
+      filled,
+      total: vars.length,
+      pct,
+      missingRequired,
+      rangeWarnings,
+      dateIssues,
+      optionIssues,
+      invalidNumbers,
+      issueCount: issues.length,
+      hasIssues: issues.length > 0,
+      issues,
+      issueByVar,
+      status
+    };
+  }
+
+  function getRecordQuality(study, record) {
+    return auditRecord(study, record);
+  }
+
+  function auditStudy(study) {
+    const records = study.records || [];
+    const varIssueMap = new Map();
+    const recordAudits = [];
+    let totalIssues = 0;
+    let recordsWithIssues = 0;
+
+    records.forEach(rec => {
+      const a = auditRecord(study, rec);
+      if (a.hasIssues) {
+        recordsWithIssues++;
+        totalIssues += a.issueCount;
+        recordAudits.push({ record: rec, audit: a });
+        a.issues.forEach(iss => {
+          if (!varIssueMap.has(iss.varCode)) {
+            varIssueMap.set(iss.varCode, {
+              varCode: iss.varCode,
+              varLabel: iss.varLabel,
+              count: 0,
+              kinds: new Set()
+            });
+          }
+          const entry = varIssueMap.get(iss.varCode);
+          entry.count++;
+          entry.kinds.add(iss.kind);
+        });
+      }
+    });
+
+    const variableSummaries = Array.from(varIssueMap.values())
+      .map(item => ({ ...item, kinds: Array.from(item.kinds) }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      totalRecords: records.length,
+      recordsWithIssues,
+      totalIssues,
+      variableSummaries,
+      recordAudits
+    };
   }
 
   function percentile(sorted, p) {
@@ -171,16 +337,11 @@
     }
     const sum = nums.reduce((acc, x) => acc + x, 0);
     const mean = sum / n;
-    const variance = n > 1
-      ? nums.reduce((acc, x) => acc + Math.pow(x - mean, 2), 0) / (n - 1)
-      : 0;
+    const variance = n > 1 ? nums.reduce((acc, x) => acc + Math.pow(x - mean, 2), 0) / (n - 1) : 0;
     const sd = n > 1 ? Math.sqrt(variance) : 0;
 
     return {
-      n,
-      missing,
-      mean,
-      sd,
+      n, missing, mean, sd,
       median: percentile(nums, 0.5),
       q1: percentile(nums, 0.25),
       q3: percentile(nums, 0.75),
@@ -200,10 +361,7 @@
 
     records.forEach(rec => {
       const val = rec.values ? rec.values[variable.code] : undefined;
-      if (isEmptyValue(val)) {
-        missing++;
-        return;
-      }
+      if (isEmptyValue(val)) { missing++; return; }
       validN++;
       if (variable.type === 'multi') {
         const arr = Array.isArray(val) ? val : String(val).split(';').map(s => s.trim()).filter(Boolean);
@@ -231,16 +389,18 @@
     const records = study.records || [];
     const vars = study.variables || [];
 
-    let totalCells = records.length * vars.length;
+    const totalCells = records.length * vars.length;
     let filledCells = 0;
     let incompleteRecords = 0;
     let warningRecords = 0;
+    let issueRecords = 0;
 
     records.forEach(rec => {
-      const q = getRecordQuality(study, rec);
+      const q = auditRecord(study, rec);
       filledCells += q.filled;
-      if (q.missingRequired > 0) incompleteRecords++;
-      if (q.rangeWarnings > 0) warningRecords++;
+      if (q.missingRequired > 0 || q.invalidNumbers > 0) incompleteRecords++;
+      if (q.rangeWarnings > 0 || q.dateIssues > 0 || q.optionIssues > 0) warningRecords++;
+      if (q.hasIssues) issueRecords++;
     });
 
     const completionRate = totalCells > 0 ? Math.round((filledCells / totalCells) * 100) : 100;
@@ -265,6 +425,7 @@
       completionRate,
       incompleteRecords,
       warningRecords,
+      issueRecords,
       numericSummaries,
       categoricalSummaries
     };
@@ -278,11 +439,15 @@
   ResData.stats = {
     isEmptyValue,
     toNumber,
+    getTodayIso,
     evaluateFormula,
     getOptionLabel,
     formatCellDisplay,
+    auditCellValue,
     validateRecord,
+    auditRecord,
     getRecordQuality,
+    auditStudy,
     computeNumericStats,
     computeCategoricalStats,
     computeStudySummary,
