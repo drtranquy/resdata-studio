@@ -1546,6 +1546,74 @@ body.role-is-collaborator .admin-only { display: none !important; }
 body.mode-is-local .cloud-only { display: none !important; }
 body.mode-is-cloud .local-only { display: none !important; }
 
+/* ---------- New Study Form, Variable Count Bar & Smart Importer ---------- */
+.modal-xl { max-width: 920px; }
+.form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.storage-mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+.var-count-bar {
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.var-count-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.var-count-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dropzone {
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  padding: 28px 20px;
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s;
+  cursor: pointer;
+}
+.dropzone:hover, .dropzone.drag-over {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.dropzone-icon {
+  font-size: 28px;
+  color: var(--primary);
+  line-height: 1;
+  margin-bottom: 8px;
+}
+.dropzone p {
+  font-size: 12.5px;
+  margin-top: 4px;
+}
+
+.import-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+@media (max-width: 820px) {
+  .form-grid-3, .storage-mode-grid { grid-template-columns: 1fr; }
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1100px) {
   .entry-layout { grid-template-columns: 1fr; }

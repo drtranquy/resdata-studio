@@ -22,7 +22,7 @@
           </div>
           <div>
             <div class="brand-name">ResData Studio</div>
-            <div class="brand-sub">Đa người dùng • Xuất Excel</div>
+            <div class="brand-sub">Nhập liệu &amp; Xuất Excel</div>
           </div>
         </div>
       </div>
@@ -41,8 +41,8 @@
         <label class="sidebar-label" for="studySelect">Nghiên cứu đang mở</label>
         <select id="studySelect" class="select-control"></select>
         <div class="study-switcher-actions">
-          <button type="button" class="btn btn-sm btn-ghost-outline" id="btnOpenGate">+ Mở / Tạo</button>
-          <button type="button" class="btn btn-sm btn-ghost-outline admin-only" id="btnShareStudy">Chia sẻ</button>
+          <button type="button" class="btn btn-sm btn-ghost-outline" id="btnOpenGate">+ Tạo / Mở</button>
+          <button type="button" class="btn btn-sm btn-ghost-outline admin-only cloud-only" id="btnShareStudy">Chia sẻ</button>
           <button type="button" class="btn btn-sm btn-ghost-outline admin-only" id="btnEditStudy">Thiết lập</button>
         </div>
       </div>
@@ -115,7 +115,7 @@
           <span>Xuất Excel ngay (.xlsx)</span>
         </button>
         <button type="button" class="btn btn-sm btn-ghost-outline btn-block sidebar-switch-btn" id="btnSwitchAccount" style="margin-top: 8px;">
-          Đổi nghiên cứu / Đổi tài khoản
+          Đổi nghiên cứu / Chế độ
         </button>
       </div>
     </aside>
@@ -144,6 +144,9 @@
           </button>
           <button type="button" class="btn btn-secondary btn-sm admin-only cloud-only" id="btnTopShare">
             Chia sẻ link
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnTopImportFile">
+            &#8679; Nhập từ File kết quả
           </button>
           <button type="button" class="btn btn-secondary" id="btnTopNewRecord">+ Nhập mẫu mới</button>
           <button type="button" class="btn btn-primary admin-only" id="btnTopExport">
@@ -184,7 +187,7 @@
                     <div class="field-group compact">
                       <label for="inputRecordCode">Mã định danh bản ghi <span class="req">*</span></label>
                       <input type="text" id="inputRecordCode" class="input-control mono" placeholder="VD: BN-001" required />
-                      <div class="field-help">Tự động sinh nối tiếp trên toàn nhóm để tránh trùng mã giữa các cộng tác viên.</div>
+                      <div class="field-help">Tự động tăng dần theo tiền tố nghiên cứu (có thể nhập mã phiếu thực tế).</div>
                     </div>
                     <div class="entry-progress-box">
                       <div class="entry-progress-header">
@@ -224,12 +227,13 @@
               </div>
 
               <div class="card tip-card">
-                <h4>Mẹo nhập liệu chuẩn phân tích</h4>
-                <ul>
-                  <li>Biến định tính tự động lưu theo <strong>mã số (1, 2, 3...)</strong> để sẵn sàng chạy SPSS / R / Stata.</li>
-                  <li>Hệ thống tự ghi nhận <strong>Người nhập</strong> và thời điểm nhập cho từng bản ghi.</li>
-                  <li>Giá trị vượt ngưỡng hợp lệ sẽ hiển thị <strong>cảnh báo vàng</strong> giúp phát hiện lỗi gõ nhầm.</li>
-                </ul>
+                <h4>Nhập nhanh từ File kết quả</h4>
+                <p style="font-size:12.5px; color:#134e4a; margin-bottom:10px;">
+                  Đã có sẵn bảng kết quả dạng <strong>Excel (.xlsx)</strong>, <strong>CSV</strong> hoặc văn bản báo cáo? Tải lên để hệ thống tự chuyển đổi và điền số liệu tự động!
+                </p>
+                <button type="button" class="btn btn-sm btn-primary btn-block" id="btnSideImportFile">
+                  &#8679; Tải file kết quả &amp; Tự nhập
+                </button>
               </div>
             </aside>
           </div>
@@ -272,7 +276,7 @@
                   <button type="button" class="seg-btn" data-mode="both">Cả hai</button>
                 </div>
 
-                <button type="button" class="btn btn-secondary btn-sm" id="btnTableImportCsv">Nhập CSV</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnTableImportFile">&#8679; Nhập File (.xlsx / .csv)</button>
                 <button type="button" class="btn btn-danger btn-sm hidden" id="btnDeleteSelected">Xóa đã chọn (<span id="selectedCount">0</span>)</button>
               </div>
             </div>
@@ -289,9 +293,25 @@
           <div class="view-header-row">
             <div>
               <h2>Thiết kế Biến số &amp; Từ điển Mã hóa (Codebook)</h2>
-              <p class="muted">Mỗi nghiên cứu có bộ biến số riêng biệt. Mọi thay đổi sẽ tự động đồng bộ ngay tới tất cả cộng tác viên của nghiên cứu này.</p>
+              <p class="muted">Thiết lập tổng số biến hoặc tự sinh bộ biến từ file kết quả Excel/CSV có sẵn.</p>
             </div>
-            <button type="button" class="btn btn-primary" id="btnAddVariable">+ Thêm biến số mới</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary" id="btnVarsImportFile">&#8679; Tạo biến từ File kết quả</button>
+              <button type="button" class="btn btn-primary" id="btnAddVariable">+ Thêm biến số mới</button>
+            </div>
+          </div>
+
+          <!-- Total Variable Count Control Bar -->
+          <div class="card var-count-bar">
+            <div class="var-count-left">
+              <strong>Thiết lập tổng số biến:</strong>
+              <span class="muted">Hiện tại nghiên cứu có <strong id="currentVarCountLabel" style="color:var(--primary);">0</strong> biến.</span>
+            </div>
+            <div class="var-count-controls">
+              <label for="inputTargetVarCount" class="muted" style="font-size:13px;">Đặt tổng số biến thành:</label>
+              <input type="number" id="inputTargetVarCount" class="input-control mono" min="0" max="150" style="width:88px; padding:6px 10px;" />
+              <button type="button" class="btn btn-secondary btn-sm" id="btnApplyVarCount">Áp dụng</button>
+            </div>
           </div>
 
           <div class="card table-card">
@@ -304,7 +324,7 @@
           <div class="view-header-row">
             <div>
               <h2>Thống kê Mô tả Nhanh</h2>
-              <p class="muted">Tổng hợp tự động trên toàn bộ dữ liệu nhóm của nghiên cứu đang mở trước khi xuất Excel phân tích.</p>
+              <p class="muted">Tổng hợp tự động trên toàn bộ dữ liệu của nghiên cứu đang mở trước khi xuất Excel phân tích.</p>
             </div>
             <button type="button" class="btn btn-primary" id="btnStatsExportExcel">Xuất kèm bảng thống kê (.xlsx)</button>
           </div>
@@ -433,15 +453,14 @@
                 </div>
                 <div class="card-body">
                   <p class="muted" style="margin-bottom: 14px; font-size: 13px;">
-                    Xuất bản sao lưu <code>.json</code> để lưu trữ dài hạn, hoặc nhập hàng loạt dòng dữ liệu sẵn có từ file <code>.csv</code> lên nghiên cứu này.
+                    Xuất bản sao lưu <code>.json</code> để lưu trữ dài hạn, hoặc tải file kết quả <code>.xlsx / .csv</code> để tự chuyển đổi vào nghiên cứu này.
                   </p>
                   <div class="backup-actions">
                     <button type="button" class="btn btn-secondary" id="btnBackupJson">Sao lưu dự án (.json)</button>
-                    <button type="button" class="btn btn-secondary" id="btnImportCsv">Nhập thêm dòng từ (.csv)</button>
+                    <button type="button" class="btn btn-secondary" id="btnExportOpenImporter">&#8679; Nhập từ File (.xlsx / .csv)</button>
                     <button type="button" class="btn btn-secondary local-only" id="btnRestoreJson">Khôi phục cục bộ (.json)</button>
                   </div>
                   <input type="file" id="fileRestoreJson" accept=".json,application/json" class="hidden" />
-                  <input type="file" id="fileImportCsv" accept=".csv,text/csv" class="hidden" />
                 </div>
               </div>
             </div>
@@ -464,27 +483,27 @@
     </div>
   </div>
 
-  <!-- MODAL: CLOUD ACCESS GATE (OPEN OR CREATE STUDY WITH ACCESS PIN) -->
+  <!-- MODAL: STUDY PORTAL (OPEN CLOUD / CREATE CLOUD OR LOCAL STUDY) -->
   <div class="modal-backdrop hidden" id="cloudGateBackdrop" role="dialog" aria-modal="true" aria-labelledby="cloudGateTitle">
     <div class="modal modal-lg">
       <div class="modal-header">
         <div>
-          <h3 id="cloudGateTitle">Cổng Nghiên cứu Đa người dùng (Supabase Cloud)</h3>
-          <div class="muted" style="font-size:12.5px;">Mỗi nghiên cứu tách biệt hoàn toàn theo Mã nghiên cứu &amp; Mã truy cập riêng.</div>
+          <h3 id="cloudGateTitle">Quản lý &amp; Truy cập Nghiên cứu</h3>
+          <div class="muted" style="font-size:12.5px;">Tạo nghiên cứu trực tuyến (Cloud) hoặc cục bộ (Offline), có hoặc không đặt mật khẩu.</div>
         </div>
         <button type="button" class="btn-icon modal-close" id="btnCloseGate" data-close="cloudGateBackdrop" aria-label="Đóng">&times;</button>
       </div>
 
       <div class="gate-tabs">
         <button type="button" class="gate-tab active" data-gate-tab="join">Mở / Tham gia nghiên cứu</button>
-        <button type="button" class="gate-tab" data-gate-tab="create">+ Tạo nghiên cứu mới trên Cloud</button>
+        <button type="button" class="gate-tab" data-gate-tab="create">+ Tạo nghiên cứu mới</button>
       </div>
 
       <div class="modal-body">
         <!-- TAB 1: JOIN / OPEN EXISTING STUDY -->
         <div id="gatePanelJoin">
           <div id="savedCloudStudiesSection" class="saved-studies-box hidden">
-            <label class="field-mini-label">Nghiên cứu đã mở gần đây trên máy này (bấm để vào ngay)</label>
+            <label class="field-mini-label">Nghiên cứu Cloud đã mở gần đây (bấm để vào ngay)</label>
             <div id="savedCloudStudiesList" class="saved-studies-list"></div>
           </div>
 
@@ -500,35 +519,51 @@
               </div>
             </div>
             <div class="field-group">
-              <label for="joinStudyPin">Mã truy cập (Mã Cộng tác viên hoặc Mã Quản trị) <span class="req">*</span></label>
-              <input type="password" id="joinStudyPin" class="input-control mono" placeholder="Nhập mã truy cập do trưởng nhóm cấp..." required />
-              <div class="field-help">Nhập <strong>Mã Cộng tác viên</strong> để nhập liệu; nhập <strong>Mã Quản trị</strong> để thiết kế biến &amp; xuất Excel tổng.</div>
+              <label for="joinStudyPin">Mã truy cập (PIN) <span class="muted" style="font-weight:400;">— không bắt buộc nếu nghiên cứu truy cập mở</span></label>
+              <input type="password" id="joinStudyPin" class="input-control mono" placeholder="Để trống nếu nghiên cứu không đặt mật khẩu..." />
+              <div class="field-help">Nếu nghiên cứu có mật khẩu: nhập <strong>Mã Cộng tác viên</strong> để nhập liệu, hoặc <strong>Mã Quản trị</strong> để sửa biến &amp; xuất Excel.</div>
             </div>
 
             <div class="demo-box">
               <div class="demo-box-text">
-                <strong>Dùng thử ngay nghiên cứu mẫu trực tuyến (<code>NC-THA-2026</code>):</strong>
-                <span>Thử chuyển qua lại giữa 2 vai trò để thấy phân quyền dữ liệu thực tế.</span>
+                <strong>Nghiên cứu mẫu trực tuyến có sẵn (<code>NC-THA-2026</code>):</strong>
+                <span>Thử nhanh quyền Quản trị hoặc Cộng tác viên.</span>
               </div>
               <div class="demo-box-btns">
-                <button type="button" class="btn btn-xs btn-secondary" id="btnFillDemoAdmin">Vào quyền Quản trị (ADMIN2026)</button>
-                <button type="button" class="btn btn-xs btn-secondary" id="btnFillDemoCollab">Vào quyền Cộng tác viên (NHAP2026)</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btnFillDemoAdmin">Quản trị (ADMIN2026)</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btnFillDemoCollab">Cộng tác viên (NHAP2026)</button>
               </div>
             </div>
 
             <div class="gate-submit-row">
-              <button type="button" class="btn btn-ghost btn-sm" id="btnSwitchToLocalMode">Hoặc dùng chế độ Cục bộ (Offline)</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnSwitchToLocalMode">Chuyển sang danh sách Cục bộ (Offline)</button>
               <button type="submit" class="btn btn-primary" id="btnJoinSubmit">Mở nghiên cứu</button>
             </div>
           </form>
         </div>
 
-        <!-- TAB 2: CREATE NEW CLOUD STUDY -->
+        <!-- TAB 2: CREATE NEW STUDY (CLOUD OR LOCAL, OPTIONAL PIN, TOTAL VARIABLE COUNT) -->
         <div id="gatePanelCreate" class="hidden">
-          <form id="createCloudStudyForm">
+          <form id="createStudyForm">
+            <!-- Storage Target: Cloud vs Local -->
             <div class="field-group">
-              <label>Chọn mẫu bộ biến khởi tạo</label>
-              <div class="template-grid" id="templateGrid"></div>
+              <label>Nơi lưu trữ nghiên cứu</label>
+              <div class="storage-mode-grid">
+                <label class="radio-card">
+                  <input type="radio" name="createStorageMode" value="cloud" checked />
+                  <div>
+                    <strong>☁ Trực tuyến (Supabase Cloud)</strong>
+                    <span>Nhiều người cùng nhập qua 1 link, đồng bộ dữ liệu chung.</span>
+                  </div>
+                </label>
+                <label class="radio-card">
+                  <input type="radio" name="createStorageMode" value="local" />
+                  <div>
+                    <strong>💻 Cục bộ (Offline trên máy này)</strong>
+                    <span>Lưu trực tiếp trên trình duyệt, không cần mạng hay mật khẩu.</span>
+                  </div>
+                </label>
+              </div>
             </div>
 
             <div class="form-grid-2">
@@ -537,48 +572,152 @@
                 <input type="text" id="newStudyName" class="input-control" placeholder="VD: Khảo sát giấc ngủ sinh viên 2026" required />
               </div>
               <div class="field-group">
-                <label for="newStudyCode">Mã nghiên cứu duy nhất (dùng trong link) <span class="req">*</span></label>
+                <label for="newStudyCode">Mã nghiên cứu <span class="req">*</span></label>
                 <input type="text" id="newStudyCode" class="input-control mono" placeholder="VD: NC-GIACNGU-2026" required />
               </div>
             </div>
 
-            <div class="form-grid-2">
+            <div class="form-grid-3">
               <div class="field-group">
-                <label for="newStudyCreator">Họ tên Trưởng nhóm (Quản trị viên) <span class="req">*</span></label>
-                <input type="text" id="newStudyCreator" class="input-control" placeholder="VD: ThS. Nguyễn Văn A" required />
+                <label for="newStudyVarCount">Tổng số biến khởi tạo</label>
+                <input type="number" id="newStudyVarCount" class="input-control mono" min="0" max="150" value="5" />
+                <div class="field-help">Đặt <code>0</code> nếu bạn định tạo biến bằng cách tải file Excel/CSV.</div>
               </div>
               <div class="field-group">
                 <label for="newStudyPrefix">Tiền tố Mã bản ghi</label>
                 <input type="text" id="newStudyPrefix" class="input-control mono" value="NC" maxlength="10" />
+                <div class="field-help">VD: <code>BN</code> → <code>BN-001</code>.</div>
+              </div>
+              <div class="field-group" id="createCreatorWrap">
+                <label for="newStudyCreator">Họ tên người tạo <span class="req">*</span></label>
+                <input type="text" id="newStudyCreator" class="input-control" placeholder="VD: BS. Trần Quý" />
               </div>
             </div>
 
-            <div class="sub-panel">
-              <div class="form-grid-2">
+            <!-- Cloud Access Protection Choice: Open vs Password -->
+            <div id="createCloudAccessPanel" class="sub-panel">
+              <div class="field-group" style="margin-bottom:10px;">
+                <label>Quyền truy cập nghiên cứu (Cloud)</label>
+                <div class="storage-mode-grid">
+                  <label class="radio-card" style="background:#fff;">
+                    <input type="radio" name="createRequirePin" value="false" checked />
+                    <div>
+                      <strong>🔓 Không đặt mật khẩu (Truy cập dễ)</strong>
+                      <span>Chỉ cần link hoặc Mã nghiên cứu là vào nhập liệu ngay.</span>
+                    </div>
+                  </label>
+                  <label class="radio-card" style="background:#fff;">
+                    <input type="radio" name="createRequirePin" value="true" />
+                    <div>
+                      <strong>🔒 Có đặt mật khẩu (Phân quyền 2 mức)</strong>
+                      <span>Tách riêng Mã Quản trị và Mã Cộng tác viên.</span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div id="createPinFieldsWrap" class="form-grid-2 hidden" style="margin-top:10px;">
                 <div class="field-group compact">
-                  <label for="newAdminPin">Đặt Mã Quản trị (Trưởng nhóm) <span class="req">*</span></label>
-                  <input type="text" id="newAdminPin" class="input-control mono" placeholder="Tối thiểu 4 ký tự (VD: QT2026)" required minlength="4" />
-                  <div class="field-help">Dùng để thiết kế biến, xem tất cả dữ liệu &amp; xuất Excel.</div>
+                  <label for="newAdminPin">Mã Quản trị (Trưởng nhóm) <span class="req">*</span></label>
+                  <input type="text" id="newAdminPin" class="input-control mono" placeholder="Tối thiểu 4 ký tự (VD: QT2026)" />
+                  <div class="field-help">Sửa biến, xem tất cả dữ liệu &amp; xuất Excel.</div>
                 </div>
                 <div class="field-group compact">
-                  <label for="newEntryPin">Đặt Mã Cộng tác viên (Nhập liệu) <span class="req">*</span></label>
-                  <input type="text" id="newEntryPin" class="input-control mono" placeholder="Khác mã quản trị (VD: CTV2026)" required minlength="4" />
-                  <div class="field-help">Gửi cho cộng tác viên để nhập phiếu (không sửa được biến).</div>
+                  <label for="newEntryPin">Mã Cộng tác viên (Nhập liệu) <span class="req">*</span></label>
+                  <input type="text" id="newEntryPin" class="input-control mono" placeholder="Khác mã quản trị (VD: CTV2026)" />
+                  <div class="field-help">Chỉ nhập phiếu &amp; xem bản ghi của mình.</div>
                 </div>
               </div>
             </div>
 
             <div class="field-group">
-              <label for="newStudyDesc">Mô tả ngắn</label>
+              <label for="newStudyDesc">Mô tả ngắn (tùy chọn)</label>
               <input type="text" id="newStudyDesc" class="input-control" placeholder="Mục tiêu, đối tượng, cỡ mẫu dự kiến..." />
             </div>
 
             <div class="gate-submit-row">
-              <span class="muted" style="font-size:12px;">Cả hai mã truy cập được mã hóa bcrypt an toàn trên máy chủ.</span>
-              <button type="submit" class="btn btn-primary" id="btnCreateCloudSubmit">Tạo nghiên cứu trên Cloud</button>
+              <span class="muted" style="font-size:12px;" id="createSubmitHint">Tạo xong sẽ chuyển ngay sang bảng thiết kế biến để bạn đặt tên biến.</span>
+              <button type="submit" class="btn btn-primary" id="btnCreateStudySubmit">Tạo nghiên cứu</button>
             </div>
           </form>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SMART FILE RESULTS IMPORTER & CONVERTER (.xlsx, .csv, pasted table / lab report) -->
+  <div class="modal-backdrop hidden" id="importModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="importModalTitle">Nhập tự động từ File kết quả (Excel / CSV / Dán bảng)</h3>
+          <div class="muted" style="font-size:12.5px;">Tự động đọc file kết quả, tách số khỏi đơn vị, chuẩn hóa ngày tháng, mã hóa biến định tính và nhập thẳng vào nghiên cứu.</div>
+        </div>
+        <button type="button" class="btn-icon modal-close" data-close="importModalBackdrop" aria-label="Đóng">&times;</button>
+      </div>
+
+      <div class="gate-tabs">
+        <button type="button" class="gate-tab active" data-import-tab="file">1. Tải file kết quả (.xlsx / .csv / .txt)</button>
+        <button type="button" class="gate-tab" data-import-tab="paste">2. Dán bảng từ Excel / Báo cáo kết quả</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Input Step -->
+        <div id="importSourceFilePanel">
+          <div class="dropzone" id="importDropzone">
+            <div class="dropzone-icon">&#8679;</div>
+            <strong>Kéo-thả file kết quả vào đây hoặc bấm để chọn file</strong>
+            <p class="muted">Hỗ trợ: Excel <code>.xlsx</code>, <code>.csv</code>, <code>.tsv</code>, <code>.txt</code> (UTF-8 tiếng Việt)</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnPickImportFile" style="margin-top:8px;">Chọn file từ máy tính</button>
+            <input type="file" id="importFileInput" accept=".xlsx,.csv,.tsv,.txt" class="hidden" />
+          </div>
+        </div>
+
+        <div id="importSourcePastePanel" class="hidden">
+          <div class="field-group">
+            <label for="importPasteTextarea">Dán dữ liệu từ Excel / Google Sheets / Kết quả xét nghiệm (dạng bảng hoặc <code>Tên chỉ số: Giá trị</code>)</label>
+            <textarea id="importPasteTextarea" class="input-control mono" rows="6" placeholder="Ví dụ 1 (copy từ Excel):&#10;Ma_BN&#9;Tuoi&#9;Gioi_Tinh&#9;Chieu_Cao&#9;Can_Nang&#10;BN-101&#9;52&#9;Nam&#9;168 cm&#9;72,5 kg&#10;&#10;Hoặc Ví dụ 2 (dạng phiếu kết quả):&#10;Tuổi: 52&#10;Giới tính: Nam&#10;Huyết áp tâm thu: 142 mmHg"></textarea>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btnParsePastedData">Phân tích &amp; Chuyển đổi dữ liệu</button>
+        </div>
+
+        <!-- Parsed Preview & Column Mapping Step -->
+        <div id="importMappingSection" class="hidden" style="margin-top:16px;">
+          <div class="import-summary-bar">
+            <div>
+              <strong id="importFileSummary">Đã đọc file</strong>
+              <span class="muted" id="importRowColCount" style="margin-left:8px;"></span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <select id="importSheetSelect" class="select-control compact-select hidden"></select>
+              <button type="button" class="btn btn-xs btn-secondary admin-only" id="btnImportAutoCreateAll">Tự tạo biến cho tất cả cột mới</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="btnImportMatchOnly">Chỉ nhập các cột khớp biến sẵn có</button>
+            </div>
+          </div>
+
+          <div class="table-wrapper" style="max-height:240px; border:1px solid var(--border); border-radius:var(--radius-sm); margin-bottom:14px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Cột trong file kết quả</th>
+                  <th>Giá trị mẫu</th>
+                  <th>Chuyển đổi vào nghiên cứu</th>
+                  <th>Loại dữ liệu (nếu tạo biến mới)</th>
+                </tr>
+              </thead>
+              <tbody id="importMappingBody"></tbody>
+            </table>
+          </div>
+
+          <div style="margin-bottom:6px; font-weight:700; font-size:13px;">Xem trước dữ liệu sau khi chuyển đổi (5 dòng đầu):</div>
+          <div class="table-wrapper preview-table-wrap" style="max-height:190px; border:1px solid var(--border); border-radius:var(--radius-sm);" id="importConvertedPreview"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="muted" id="importFooterHint" style="margin-right:auto; font-size:12.5px;">Chọn file hoặc dán dữ liệu để xem trước chuyển đổi.</span>
+        <button type="button" class="btn btn-secondary" data-close="importModalBackdrop">Đóng</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmImport" disabled>Chuyển đổi &amp; Nhập số liệu</button>
       </div>
     </div>
   </div>
@@ -591,8 +730,8 @@
         <button type="button" class="btn-icon modal-close" data-close="shareModalBackdrop" aria-label="Đóng">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="muted" style="margin-bottom:14px; font-size:13px;">
-          Gửi đường dẫn riêng của nghiên cứu này kèm <strong>Mã Cộng tác viên</strong> cho nhóm nhập liệu. Mọi bản ghi họ nhập sẽ tự động đổ về bảng dữ liệu chung của riêng nghiên cứu này.
+        <p class="muted" id="shareIntroText" style="margin-bottom:14px; font-size:13px;">
+          Gửi đường dẫn riêng của nghiên cứu này cho nhóm nhập liệu. Mọi bản ghi họ nhập sẽ tự động đổ về bảng dữ liệu chung của riêng nghiên cứu này.
         </p>
 
         <div class="field-group">
@@ -761,13 +900,17 @@
           </div>
 
           <div id="editStudyPinPanel" class="sub-panel cloud-only">
-            <div class="form-grid-2">
+            <label class="check-row" style="margin-bottom:10px;">
+              <input type="checkbox" id="editRequirePinChk" />
+              <span><strong>Yêu cầu mật khẩu truy cập (PIN)</strong> — Bỏ chọn để chuyển sang chế độ truy cập mở dễ dàng</span>
+            </label>
+            <div id="editPinInputsRow" class="form-grid-2">
               <div class="field-group compact">
-                <label for="editNewEntryPin">Đổi Mã Cộng tác viên mới</label>
+                <label for="editNewEntryPin">Mã Cộng tác viên mới</label>
                 <input type="text" id="editNewEntryPin" class="input-control mono" placeholder="Để trống nếu giữ nguyên" />
               </div>
               <div class="field-group compact">
-                <label for="editNewAdminPin">Đổi Mã Quản trị mới</label>
+                <label for="editNewAdminPin">Mã Quản trị mới</label>
                 <input type="text" id="editNewAdminPin" class="input-control mono" placeholder="Để trống nếu giữ nguyên" />
               </div>
             </div>
@@ -797,6 +940,7 @@
   <script defer src="js/stats.js"></script>
   <script defer src="js/storage.js"></script>
   <script defer src="js/cloud.js"></script>
+  <script defer src="js/importer.js"></script>
   <script defer src="js/xlsx-exporter.js"></script>
   <script defer src="js/app.js"></script>
 </body>

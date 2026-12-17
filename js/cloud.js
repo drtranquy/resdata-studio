@@ -120,7 +120,7 @@
 
   /* ---------- High-Level Cloud Operations ---------- */
   async function createCloudStudy({
-    name, code, description, idPrefix, variables, adminPin, entryPin, creatorName, initialRecords
+    name, code, description, idPrefix, variables, requirePin, adminPin, entryPin, creatorName, initialRecords
   }) {
     return callRpc('rpc_create_study', {
       p_name: name,
@@ -128,8 +128,9 @@
       p_description: description || '',
       p_id_prefix: idPrefix || 'NC',
       p_variables: variables || [],
-      p_admin_pin: adminPin,
-      p_entry_pin: entryPin,
+      p_require_pin: requirePin !== false,
+      p_admin_pin: adminPin || '',
+      p_entry_pin: entryPin || '',
       p_creator_name: creatorName || '',
       p_initial_records: initialRecords || []
     });
@@ -173,17 +174,18 @@
   }
 
   async function updateCloudStudy({
-    studyCode, adminPin, name, description, idPrefix, variables, renameVarFrom, renameVarTo, newEntryPin, newAdminPin
+    studyCode, adminPin, name, description, idPrefix, variables, renameVarFrom, renameVarTo, requirePin, newEntryPin, newAdminPin
   }) {
     return callRpc('rpc_update_study', {
       p_study_code: studyCode,
-      p_admin_pin: adminPin,
+      p_admin_pin: adminPin || '',
       p_name: name !== undefined ? name : null,
       p_description: description !== undefined ? description : null,
       p_id_prefix: idPrefix !== undefined ? idPrefix : null,
       p_variables: variables !== undefined ? variables : null,
       p_rename_var_from: renameVarFrom || null,
       p_rename_var_to: renameVarTo || null,
+      p_require_pin: requirePin !== undefined ? requirePin : null,
       p_new_entry_pin: newEntryPin || null,
       p_new_admin_pin: newAdminPin || null
     });

@@ -1,5 +1,7 @@
 /* ==========================================================================
-   ResData Studio — Main Application Controller (Supabase Cloud + Offline Local)
+   ResData Studio — Main Application Controller
+   Supports: Supabase Cloud (Open or PIN-protected) + Offline Local Studies,
+   Total Variable Count Setup, Smart .xlsx/.csv/Text Results Auto-Importer
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -8,18 +10,16 @@
   const stats = ResData.stats;
   const storage = ResData.storage;
   const cloud = ResData.cloud;
+  const importer = ResData.importer;
   const exporter = ResData.exporter;
 
   const appState = {
     mode: 'cloud', // 'cloud' | 'local'
-    // Cloud active session
-    cloudSession: null, // { studyCode, pin, authorName, role }
-    cloudStudy: null,   // { id, code, name, description, idPrefix, variables, records }
+    cloudSession: null, // { studyCode, pin, authorName, role, requirePin }
+    cloudStudy: null,
     cloudTotalRecords: 0,
     cloudNextRecordCode: '',
-    // Local state fallback
     localData: null,
-    // Navigation & UI state
     activeTab: 'entry',
     isBusy: false,
     // Entry form state
@@ -38,11 +38,15 @@
     // Variable modal state
     editingVarId: null,
     varCodeManuallyEdited: false,
-    // Create study modal state
-    selectedTemplateKey: 'clinical',
+    // Share modal state
     lastCreatedPins: null,
     // Export preview state
-    previewSheetIdx: 0
+    previewSheetIdx: 0,
+    // Smart Importer state
+    importParsed: null,      // { sourceType, fileName, sheets: [{ name, matrix }] }
+    importSheetIdx: 0,
+    importAnalysis: null,    // { headers, dataRows, columns }
+    importColConfigs: []     // editable per-column mapping config
   };
 
   /* ---------- Helpers ---------- */
@@ -56,14 +60,11 @@
   }
 
   function $(id) { return document.getElementById(id); }
-
   function isCloud() { return appState.mode === 'cloud'; }
-
   function isAdmin() {
     if (!isCloud()) return true;
     return appState.cloudSession && appState.cloudSession.role === 'admin';
   }
-
   function getCurrentAuthorName() {
     if (isCloud() && appState.cloudSession) return appState.cloudSession.authorName || 'Ẩn danh';
     return 'Cục bộ (Máy này)';
@@ -92,6 +93,27 @@
     const study = getActiveStudy();
     if (study) study.updatedAt = new Date().toISOString();
     storage.saveState(appState.localData);
+  }
+
+  function generatePlaceholderVariables(count, existingVars) {
+    const used = new Set((existingVars || []).map(v => v.code.toLowerCase()));
+    const created = [];
+    let num = (existingVars || []).length + 1;
+    for (let i = 0; i < count; i++) {
+      while (used.has(('bien_' + num).toLowerCase())) num++;
+      const code = 'Bien_' + num;
+      used.add(code.toLowerCase());
+      created.push({
+        id: ResData.uid('v'),
+        code,
+        label: 'Biến số ' + num,
+        section: 'Thông tin nghiên cứu',
+        type: 'text',
+        required: false
+      });
+      num++;
+    }
+    return created;
   }
 
   function toast(message, type) {
@@ -142,12 +164,12 @@
     applyBodyModeClasses();
     const study = getActiveStudy();
 
-    // Identity box
     const roleBadge = $('sidebarRoleBadge');
     const modePill = $('sidebarModePill');
     if (isCloud()) {
       const admin = isAdmin();
-      roleBadge.textContent = admin ? 'Quản trị viên' : 'Cộng tác viên';
+      const openAccess = study && study.requirePin === false;
+      roleBadge.textContent = openAccess ? 'Truy cập mở' : (admin ? 'Quản trị viên' : 'Cộng tác viên');
       roleBadge.className = 'role-badge ' + (admin ? 'role-admin' : 'role-collab');
       modePill.textContent = '☁ Supabase Cloud';
       $('sidebarUserName').textContent = getCurrentAuthorName();
@@ -162,7 +184,6 @@
       $('navTableLabel').textContent = 'Bảng dữ liệu';
     }
 
-    // Study Switcher dropdown
     const sel = $('studySelect');
     if (isCloud()) {
       const saved = cloud.loadSavedCloudStudies();
@@ -171,7 +192,7 @@
       if (saved.length) {
         sel.innerHTML = saved.map((item, idx) => {
           const isCur = item.code.toLowerCase() === activeCode.toLowerCase() && item.role === activeRole;
-          const roleLbl = item.role === 'admin' ? 'QT' : 'CTV';
+          const roleLbl = item.pin ? (item.role === 'admin' ? 'QT' : 'CTV') : 'Mở';
           return `<option value="${idx}" ${isCur ? 'selected' : ''}>[${roleLbl}] ${esc(item.name)} (${esc(item.code)})</option>`;
         }).join('');
       } else if (study) {
@@ -202,15 +223,15 @@
       $('activeStudyMeta').textContent =
         `Của bạn: ${summary.recordCount} mẫu • Toàn nhóm: ${appState.cloudTotalRecords} mẫu • ${summary.variableCount} biến số`;
     } else {
+      const accessTag = isCloud() ? (study.requirePin === false ? ' • Truy cập mở' : ' • Có mật khẩu') : ' • Cục bộ';
       $('activeStudyMeta').textContent =
-        `${summary.recordCount} mẫu • ${summary.variableCount} biến số • ${summary.completionRate}% hoàn thiện` +
+        `${summary.recordCount} mẫu • ${summary.variableCount} biến số • ${summary.completionRate}% hoàn thiện${accessTag}` +
         (summary.warningRecords > 0 ? ` • ${summary.warningRecords} cảnh báo ngưỡng` : '');
     }
 
     $('navBadgeRecords').textContent = summary.recordCount;
     $('navBadgeVars').textContent = summary.variableCount;
 
-    // Collaborator banners
     const showCollab = isCloud() && !isAdmin();
     $('collabBanner').classList.toggle('hidden', !showCollab);
     $('collabTableNote').classList.toggle('hidden', !showCollab);
@@ -225,21 +246,31 @@
   }
 
   /* ==========================================================================
-     CLOUD ACCESS GATE & SESSION FLOW
+     STUDY PORTAL (OPEN CLOUD / CREATE CLOUD OR LOCAL)
      ========================================================================== */
-  function openCloudGate(initialTab, prefillCode) {
+  function updateCreateFormVisibility() {
+    const storageRadio = document.querySelector('input[name="createStorageMode"]:checked');
+    const storageMode = storageRadio ? storageRadio.value : 'cloud';
+    const isCreateCloud = storageMode === 'cloud';
+
+    $('createCloudAccessPanel').classList.toggle('hidden', !isCreateCloud);
+    $('createCreatorWrap').classList.toggle('hidden', !isCreateCloud);
+    $('newStudyCreator').required = isCreateCloud;
+
+    const pinRadio = document.querySelector('input[name="createRequirePin"]:checked');
+    const reqPin = isCreateCloud && pinRadio && pinRadio.value === 'true';
+    $('createPinFieldsWrap').classList.toggle('hidden', !reqPin);
+    $('newAdminPin').required = reqPin;
+    $('newEntryPin').required = reqPin;
+
+    $('btnCreateStudySubmit').textContent = isCreateCloud ? 'Tạo nghiên cứu trên Cloud' : 'Tạo nghiên cứu Cục bộ (Offline)';
+  }
+
+  function openCloudGate(initialTab, prefillCode, defaultStorageMode) {
     const canClose = !!getActiveStudy();
     $('btnCloseGate').classList.toggle('hidden', !canClose);
 
-    // Render templates in create tab
-    const grid = $('templateGrid');
-    grid.innerHTML = Object.values(ResData.templates).map(t => `
-      <div class="template-card${t.key === appState.selectedTemplateKey ? ' selected' : ''}" data-tpl="${t.key}">
-        <div class="template-card-title">${esc(t.title)}</div>
-        <div class="template-card-sub">${esc(t.subtitle)}</div>
-      </div>`).join('');
-
-    // Render saved cloud studies shortcuts
+    // Saved Cloud studies shortcuts
     const saved = cloud.loadSavedCloudStudies();
     const savedSection = $('savedCloudStudiesSection');
     const savedList = $('savedCloudStudiesList');
@@ -250,7 +281,7 @@
           <div class="saved-study-main">
             <div class="saved-study-title">${esc(item.name)} <code style="margin-left:4px;">${esc(item.code)}</code></div>
             <div class="saved-study-sub">
-              ${item.role === 'admin' ? 'Quản trị viên' : 'Cộng tác viên'} • ${esc(item.authorName)}
+              ${!item.pin ? 'Truy cập mở' : (item.role === 'admin' ? 'Quản trị viên' : 'Cộng tác viên')} • ${esc(item.authorName)}
             </div>
           </div>
           <div style="display:flex; align-items:center; gap:6px;">
@@ -271,24 +302,32 @@
       $('joinAuthorName').value = appState.cloudSession.authorName;
     }
 
+    // Pre-select Cloud or Local in Create tab
+    const modeToSelect = defaultStorageMode || (isCloud() ? 'cloud' : 'local');
+    const radio = document.querySelector(`input[name="createStorageMode"][value="${modeToSelect}"]`);
+    if (radio) radio.checked = true;
+    updateCreateFormVisibility();
+
     setGateTab(initialTab || 'join');
     openModal('cloudGateBackdrop');
   }
 
   function setGateTab(tab) {
-    document.querySelectorAll('.gate-tab').forEach(b => b.classList.toggle('active', b.dataset.gateTab === tab));
+    document.querySelectorAll('.gate-tab[data-gate-tab]').forEach(b => b.classList.toggle('active', b.dataset.gateTab === tab));
     $('gatePanelJoin').classList.toggle('hidden', tab !== 'join');
     $('gatePanelCreate').classList.toggle('hidden', tab !== 'create');
   }
 
   async function connectToCloudStudy({ studyCode, pin, authorName, silent }) {
-    const res = await cloud.openCloudStudy({ studyCode, pin, authorName });
+    const cleanPin = (pin || '').trim();
+    const res = await cloud.openCloudStudy({ studyCode, pin: cleanPin, authorName });
     appState.mode = 'cloud';
     appState.cloudSession = {
       studyCode: res.study.code,
-      pin,
+      pin: cleanPin,
       authorName: authorName.trim(),
-      role: res.role
+      role: res.role,
+      requirePin: res.study.requirePin !== false
     };
     appState.cloudStudy = {
       ...res.study,
@@ -305,10 +344,9 @@
       name: res.study.name,
       role: res.role,
       authorName: authorName.trim(),
-      pin
+      pin: cleanPin
     });
 
-    // Update URL query cleanly without reloading
     try {
       const url = new URL(global.location.href);
       url.searchParams.set('study', res.study.code);
@@ -320,8 +358,8 @@
     switchTab(isAdmin() ? appState.activeTab : 'entry');
 
     if (!silent) {
-      const roleLabel = res.role === 'admin' ? 'Quản trị viên' : 'Cộng tác viên';
-      toast(`Đã mở "${res.study.name}" với quyền ${roleLabel}.`, 'success');
+      const roleLabel = res.study.requirePin === false ? 'Truy cập mở' : (res.role === 'admin' ? 'Quản trị viên' : 'Cộng tác viên');
+      toast(`Đã mở "${res.study.name}" (${roleLabel}).`, 'success');
     }
     return res;
   }
@@ -363,16 +401,21 @@
     const study = getActiveStudy();
     if (!study) return;
     const shareUrl = cloud.buildShareUrl(study.code);
+    const isOpenStudy = study.requirePin === false;
+
     $('shareCodeInput').value = study.code;
     $('shareUrlInput').value = shareUrl;
+    $('shareIntroText').innerHTML = isOpenStudy
+      ? 'Nghiên cứu này ở chế độ <strong>Truy cập mở (không mật khẩu)</strong>. Mọi người chỉ cần mở đường dẫn bên dưới, điền Họ tên và nhập liệu ngay!'
+      : 'Gửi đường dẫn riêng của nghiên cứu này kèm <strong>Mã Cộng tác viên</strong> cho nhóm nhập liệu. Mọi bản ghi họ nhập sẽ tự động đổ về bảng dữ liệu chung.';
 
     const isLocalhost = /127\.0\.0\.1|localhost|file:/i.test(shareUrl);
     $('shareLocalhostWarning').innerHTML = isLocalhost
-      ? '⚠ Hiện app đang mở trên máy cục bộ. Sau khi tải thư mục web lên <strong>Vercel / Netlify</strong>, link chia sẻ sẽ tự đổi thành đường dẫn công khai cho cả nhóm.'
-      : 'Cộng tác viên chỉ cần mở link này, điền Họ tên và Mã Cộng tác viên để nhập liệu.';
+      ? '⚠ Hiện đang mở trên máy cục bộ. Khi mở qua link GitHub Pages, đường dẫn chia sẻ sẽ tự động là link công khai.'
+      : (isOpenStudy ? 'Không cần mật khẩu — chỉ cần mở link và nhập Họ tên.' : 'Cộng tác viên mở link, điền Họ tên và Mã Cộng tác viên để nhập liệu.');
 
     const pinsBox = $('shareNewPinsBox');
-    if (newPins) {
+    if (newPins && !isOpenStudy) {
       pinsBox.classList.remove('hidden');
       $('shareCreatedAdminPin').textContent = newPins.adminPin;
       $('shareCreatedEntryPin').textContent = newPins.entryPin;
@@ -385,9 +428,7 @@
 
   function copyText(text, okMsg) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => toast(okMsg, 'success')).catch(() => {
-        fallbackCopy(text, okMsg);
-      });
+      navigator.clipboard.writeText(text).then(() => toast(okMsg, 'success')).catch(() => fallbackCopy(text, okMsg));
     } else {
       fallbackCopy(text, okMsg);
     }
@@ -400,6 +441,211 @@
     ta.select();
     try { document.execCommand('copy'); toast(okMsg, 'success'); } catch (_) {}
     document.body.removeChild(ta);
+  }
+
+  /* ==========================================================================
+     SMART FILE RESULTS IMPORTER & CONVERTER MODAL
+     ========================================================================== */
+  function openImportModal() {
+    if (!getActiveStudy()) {
+      toast('Hãy mở hoặc tạo một nghiên cứu trước khi nhập file.', 'warning');
+      return;
+    }
+    appState.importParsed = null;
+    appState.importSheetIdx = 0;
+    appState.importAnalysis = null;
+    appState.importColConfigs = [];
+
+    $('importFileInput').value = '';
+    $('importPasteTextarea').value = '';
+    $('importMappingSection').classList.add('hidden');
+    $('btnConfirmImport').disabled = true;
+    $('importFooterHint').textContent = 'Chọn file Excel (.xlsx), CSV hoặc dán dữ liệu để xem trước chuyển đổi.';
+    setImportTab('file');
+    openModal('importModalBackdrop');
+  }
+
+  function setImportTab(tab) {
+    document.querySelectorAll('.gate-tab[data-import-tab]').forEach(b => b.classList.toggle('active', b.dataset.importTab === tab));
+    $('importSourceFilePanel').classList.toggle('hidden', tab !== 'file');
+    $('importSourcePastePanel').classList.toggle('hidden', tab !== 'paste');
+  }
+
+  function loadParsedImportData(parsed) {
+    appState.importParsed = parsed;
+    appState.importSheetIdx = 0;
+
+    const sheetSel = $('importSheetSelect');
+    if (parsed.sheets.length > 1) {
+      sheetSel.classList.remove('hidden');
+      sheetSel.innerHTML = parsed.sheets.map((sh, i) =>
+        `<option value="${i}">Sheet: ${esc(sh.name)} (${Math.max(0, sh.matrix.length - 1)} dòng)</option>`
+      ).join('');
+    } else {
+      sheetSel.classList.add('hidden');
+    }
+    analyzeSelectedImportSheet();
+  }
+
+  function analyzeSelectedImportSheet() {
+    const study = getActiveStudy();
+    const sheet = appState.importParsed.sheets[appState.importSheetIdx];
+    const analysis = importer.analyzeSheetForStudy(sheet.matrix, study);
+    appState.importAnalysis = analysis;
+
+    // If collaborator (non-admin), default unmatched columns to 'skip' instead of 'create'
+    appState.importColConfigs = analysis.columns.map(col => ({
+      ...col,
+      targetAction: (!isAdmin() && col.targetAction === 'create') ? 'skip' : col.targetAction
+    }));
+
+    $('importFileSummary').textContent = `${appState.importParsed.fileName}`;
+    $('importRowColCount').textContent = `${analysis.dataRows.length} dòng dữ liệu × ${analysis.columns.length} cột`;
+    $('importMappingSection').classList.remove('hidden');
+    renderImportMappingTable();
+    renderImportConvertedPreview();
+  }
+
+  function renderImportMappingTable() {
+    const study = getActiveStudy();
+    const existingVars = (study && study.variables) || [];
+    const allowCreate = isAdmin();
+
+    const tbody = $('importMappingBody');
+    tbody.innerHTML = appState.importColConfigs.map((cfg, idx) => {
+      const sampleText = cfg.sampleValues.join(', ') || '—';
+      const actionOptions = [
+        `<option value="skip" ${cfg.targetAction === 'skip' ? 'selected' : ''}>— Bỏ qua cột này —</option>`,
+        `<option value="recordCode" ${cfg.targetAction === 'recordCode' ? 'selected' : ''}>Dùng làm Mã bản ghi (Ma_Ban_Ghi)</option>`,
+        allowCreate ? `<option value="create" ${cfg.targetAction === 'create' ? 'selected' : ''}>+ Tự tạo biến mới (${esc(cfg.suggestedCode)})</option>` : '',
+        ...existingVars.map(v =>
+          `<option value="existing:${esc(v.code)}" ${cfg.targetAction === 'existing:' + v.code ? 'selected' : ''}>Khớp biến: ${esc(v.label)} (${esc(v.code)})</option>`
+        )
+      ].join('');
+
+      const isCreating = cfg.targetAction === 'create';
+      const typeSelect = isCreating ? `
+        <select class="select-control compact-select import-type-sel" data-col-idx="${idx}">
+          <option value="number" ${cfg.inferredType === 'number' ? 'selected' : ''}>Số${cfg.inferredUnit ? ' (' + esc(cfg.inferredUnit) + ')' : ''}</option>
+          <option value="single" ${cfg.inferredType === 'single' ? 'selected' : ''}>Định tính chọn 1 (mã hóa số)</option>
+          <option value="boolean" ${cfg.inferredType === 'boolean' ? 'selected' : ''}>Có / Không (0/1)</option>
+          <option value="date" ${cfg.inferredType === 'date' ? 'selected' : ''}>Ngày tháng</option>
+          <option value="text" ${cfg.inferredType === 'text' ? 'selected' : ''}>Văn bản</option>
+        </select>` : `<span class="muted" style="font-size:12px;">${cfg.targetAction === 'recordCode' ? 'Định danh dòng' : (cfg.targetAction === 'skip' ? 'Không nhập' : 'Theo biến đã có')}</span>`;
+
+      return `
+        <tr>
+          <td><strong>${esc(cfg.header)}</strong></td>
+          <td class="muted" style="font-size:12px; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(sampleText)}">${esc(sampleText)}</td>
+          <td>
+            <select class="select-control compact-select import-action-sel" data-col-idx="${idx}" style="max-width:270px;">
+              ${actionOptions}
+            </select>
+          </td>
+          <td>${typeSelect}</td>
+        </tr>`;
+    }).join('');
+  }
+
+  function renderImportConvertedPreview() {
+    const study = getActiveStudy();
+    const { newVariables, records } = importer.buildConvertedPayload(appState.importAnalysis, appState.importColConfigs, study);
+
+    const activeVarCodes = [];
+    appState.importColConfigs.forEach(cfg => {
+      if (cfg.targetAction.startsWith('existing:')) activeVarCodes.push(cfg.targetAction.slice('existing:'.length));
+    });
+    newVariables.forEach(v => activeVarCodes.push(v.code));
+
+    const previewEl = $('importConvertedPreview');
+    if (!activeVarCodes.length || !records.length) {
+      previewEl.innerHTML = `<div class="empty-state" style="padding:20px;">Chưa có cột nào được chọn để nhập. Hãy chọn cột khớp hoặc "+ Tự tạo biến mới".</div>`;
+      $('btnConfirmImport').disabled = true;
+      $('importFooterHint').textContent = 'Cần chọn ít nhất 1 cột dữ liệu để chuyển đổi.';
+      return;
+    }
+
+    const sampleRows = records.slice(0, 5);
+    const thead = `<thead><tr><th>Ma_Ban_Ghi</th>${activeVarCodes.map(c => `<th class="mono">${esc(c)}</th>`).join('')}</tr></thead>`;
+    const tbody = `<tbody>` + sampleRows.map((rec, i) => `
+      <tr>
+        <td class="mono" style="font-weight:700;">${esc(rec.recordCode || '(Tự sinh #' + (i + 1) + ')')}</td>
+        ${activeVarCodes.map(c => {
+          const v = rec.values[c];
+          const txt = Array.isArray(v) ? v.join(';') : (v !== undefined && v !== null ? String(v) : '');
+          return `<td>${esc(txt)}</td>`;
+        }).join('')}
+      </tr>`).join('') + `</tbody>`;
+
+    previewEl.innerHTML = `<table class="data-table">${thead}${tbody}</table>`;
+    $('btnConfirmImport').disabled = false;
+    $('btnConfirmImport').textContent = `Chuyển đổi & Nhập ${records.length} bản ghi`;
+    $('importFooterHint').innerHTML =
+      `Sẽ nhập <strong>${records.length} bản ghi</strong>` +
+      (newVariables.length > 0 ? ` và tự tạo thêm <strong>${newVariables.length} biến mới</strong> vào nghiên cứu.` : ' khớp vào bộ biến hiện tại.');
+  }
+
+  async function executeSmartImport() {
+    const study = getActiveStudy();
+    if (!study || !appState.importAnalysis) return;
+
+    const { newVariables, records } = importer.buildConvertedPayload(appState.importAnalysis, appState.importColConfigs, study);
+    if (!records.length) return;
+
+    $('btnConfirmImport').disabled = true;
+    $('btnConfirmImport').textContent = 'Đang chuyển đổi & lưu...';
+
+    try {
+      // 1. Add auto-created variables first (if any)
+      if (newVariables.length > 0 && isAdmin()) {
+        const mergedVars = [...(study.variables || []), ...newVariables];
+        await syncStudyVariablesToBackend(mergedVars);
+      }
+
+      // 2. Import converted records into Cloud or Local
+      if (isCloud()) {
+        const res = await cloud.bulkImportCloudRecords({
+          studyCode: appState.cloudSession.studyCode,
+          pin: appState.cloudSession.pin,
+          records,
+          authorName: appState.cloudSession.authorName
+        });
+        await syncActiveCloudStudy(false);
+        toast(
+          `Đã tự động chuyển đổi & nhập ${res.importedCount} bản ghi` +
+          (newVariables.length ? ` (+${newVariables.length} biến mới)` : '') + ' lên Cloud!',
+          'success'
+        );
+      } else {
+        const now = new Date().toISOString();
+        records.forEach(r => {
+          const code = r.recordCode || storage.generateNextRecordCode(study);
+          study.records.push({
+            id: ResData.uid('rec'),
+            recordCode: code,
+            enteredBy: getCurrentAuthorName(),
+            createdAt: now,
+            updatedAt: now,
+            values: r.values
+          });
+        });
+        persistLocal();
+        renderShell();
+        toast(
+          `Đã tự động chuyển đổi & nhập ${records.length} bản ghi` +
+          (newVariables.length ? ` (+${newVariables.length} biến mới)` : '') + '!',
+          'success'
+        );
+      }
+
+      closeModal('importModalBackdrop');
+      switchTab('table');
+    } catch (err) {
+      toast('Lỗi nhập file: ' + err.message, 'error');
+    } finally {
+      $('btnConfirmImport').disabled = false;
+      $('btnConfirmImport').textContent = 'Chuyển đổi & Nhập số liệu';
+    }
   }
 
   /* ==========================================================================
@@ -479,11 +725,17 @@
       container.innerHTML = `
         <div class="card empty-state">
           <h4>Nghiên cứu chưa có biến số nào</h4>
-          <p>${isAdmin() ? 'Hãy sang mục <strong>Thiết kế biến</strong> để thêm các câu hỏi / chỉ tiêu cần thu thập.' : 'Trưởng nhóm chưa thiết lập danh sách biến số cho nghiên cứu này.'}</p>
-          ${isAdmin() ? '<button type="button" class="btn btn-primary" style="margin-top:12px;" id="btnGoDesignVars">Thiết kế biến ngay</button>' : ''}
+          <p>${isAdmin() ? 'Bạn có thể tự thiết kế biến số hoặc tải lên file kết quả Excel/CSV để tự động sinh toàn bộ bộ biến &amp; số liệu.' : 'Trưởng nhóm chưa thiết lập danh sách biến số cho nghiên cứu này.'}</p>
+          ${isAdmin() ? `
+            <div style="display:flex; justify-content:center; gap:10px; margin-top:14px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" id="btnGoDesignVars">Thiết kế biến số</button>
+              <button type="button" class="btn btn-secondary" id="btnEmptyEntryImport">&#8679; Tạo biến từ File kết quả (.xlsx / .csv)</button>
+            </div>` : ''}
         </div>`;
       const btn = $('btnGoDesignVars');
       if (btn) btn.addEventListener('click', () => switchTab('variables'));
+      const impBtn = $('btnEmptyEntryImport');
+      if (impBtn) impBtn.addEventListener('click', openImportModal);
       return;
     }
 
@@ -516,7 +768,6 @@
       </label>`;
 
     let controlHtml = '';
-
     if (v.type === 'number') {
       const invalidCls = err ? ' is-invalid' : (warn ? ' is-warning' : '');
       const rangeHint = [];
@@ -524,15 +775,10 @@
       if (v.max !== undefined && v.max !== '' && v.max !== null) rangeHint.push('Max: ' + v.max);
       const placeholder = rangeHint.length ? rangeHint.join(' – ') : 'Nhập số...';
       const numStr = (val !== undefined && val !== null) ? String(val) : '';
-
       const inputEl = `<input type="number" step="any" id="fld_${esc(v.code)}" data-var="${esc(v.code)}" class="input-control${invalidCls}" value="${esc(numStr)}" placeholder="${esc(placeholder)}" />`;
-      controlHtml = v.unit
-        ? `<div class="input-with-unit">${inputEl}<span class="input-unit">${esc(v.unit)}</span></div>`
-        : inputEl;
+      controlHtml = v.unit ? `<div class="input-with-unit">${inputEl}<span class="input-unit">${esc(v.unit)}</span></div>` : inputEl;
     } else if (v.type === 'single' || v.type === 'boolean') {
-      const opts = v.options && v.options.length
-        ? v.options
-        : [{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }];
+      const opts = v.options && v.options.length ? v.options : [{ code: '0', label: 'Không' }, { code: '1', label: 'Có' }];
       controlHtml = `<div class="choice-pills" data-choice-group="${esc(v.code)}">` +
         opts.map(opt => {
           const selected = String(val) === String(opt.code);
@@ -542,8 +788,7 @@
               <span class="choice-code">${esc(opt.code)}</span>
               <span>${esc(opt.label)}</span>
             </label>`;
-        }).join('') +
-        `</div>`;
+        }).join('') + `</div>`;
     } else if (v.type === 'likert') {
       const opts = v.options && v.options.length ? v.options : [
         { code: '1', label: '1' }, { code: '2', label: '2' }, { code: '3', label: '3' }, { code: '4', label: '4' }, { code: '5', label: '5' }
@@ -556,8 +801,7 @@
               <span class="likert-num">${esc(opt.code)}</span>
               <span class="likert-lbl">${esc(opt.label)}</span>
             </button>`;
-        }).join('') +
-        `</div>`;
+        }).join('') + `</div>`;
     } else if (v.type === 'multi') {
       const selectedArr = Array.isArray(val) ? val.map(String) : [];
       controlHtml = `<div class="multi-choices" data-multi-group="${esc(v.code)}">` +
@@ -569,8 +813,7 @@
               <span class="choice-code">${esc(opt.code)}</span>
               <span>${esc(opt.label)}</span>
             </label>`;
-        }).join('') +
-        `</div>`;
+        }).join('') + `</div>`;
     } else if (v.type === 'date') {
       const invalidCls = err ? ' is-invalid' : '';
       controlHtml = `
@@ -623,9 +866,8 @@
 
     if (!stats.isEmptyValue(val) && variable.type === 'number') {
       const n = stats.toNumber(val);
-      if (!Number.isFinite(n)) {
-        appState.draftErrors[variable.code] = 'Giá trị phải là số hợp lệ';
-      } else {
+      if (!Number.isFinite(n)) appState.draftErrors[variable.code] = 'Giá trị phải là số hợp lệ';
+      else {
         if (variable.min !== undefined && variable.min !== '' && variable.min !== null && n < Number(variable.min)) {
           appState.draftWarnings[variable.code] = `Thấp hơn ngưỡng tối thiểu (${variable.min})`;
         } else if (variable.max !== undefined && variable.max !== '' && variable.max !== null && n > Number(variable.max)) {
@@ -639,20 +881,12 @@
       inputEl.classList.toggle('is-warning', !appState.draftErrors[variable.code] && !!appState.draftWarnings[variable.code]);
     }
     if (errEl) {
-      if (appState.draftErrors[variable.code]) {
-        errEl.textContent = '✕ ' + appState.draftErrors[variable.code];
-        errEl.classList.remove('hidden');
-      } else {
-        errEl.classList.add('hidden');
-      }
+      if (appState.draftErrors[variable.code]) { errEl.textContent = '✕ ' + appState.draftErrors[variable.code]; errEl.classList.remove('hidden'); }
+      else errEl.classList.add('hidden');
     }
     if (warnEl) {
-      if (appState.draftWarnings[variable.code]) {
-        warnEl.textContent = '⚠ ' + appState.draftWarnings[variable.code];
-        warnEl.classList.remove('hidden');
-      } else {
-        warnEl.classList.add('hidden');
-      }
+      if (appState.draftWarnings[variable.code]) { warnEl.textContent = '⚠ ' + appState.draftWarnings[variable.code]; warnEl.classList.remove('hidden'); }
+      else warnEl.classList.add('hidden');
     }
   }
 
@@ -665,9 +899,7 @@
       return;
     }
     let filled = 0;
-    vars.forEach(v => {
-      if (!stats.isEmptyValue(appState.draftValues[v.code])) filled++;
-    });
+    vars.forEach(v => { if (!stats.isEmptyValue(appState.draftValues[v.code])) filled++; });
     const pct = Math.round((filled / vars.length) * 100);
     $('entryProgressText').textContent = `${filled}/${vars.length} (${pct}%)`;
     $('entryProgressFill').style.width = pct + '%';
@@ -688,14 +920,11 @@
     const cleanValues = {};
     (study.variables || []).forEach(v => {
       const raw = appState.draftValues[v.code];
-      if (stats.isEmptyValue(raw)) {
-        cleanValues[v.code] = v.type === 'multi' ? [] : '';
-      } else if (v.type === 'number') {
+      if (stats.isEmptyValue(raw)) cleanValues[v.code] = v.type === 'multi' ? [] : '';
+      else if (v.type === 'number') {
         const n = stats.toNumber(raw);
         cleanValues[v.code] = Number.isFinite(n) ? n : raw;
-      } else {
-        cleanValues[v.code] = raw;
-      }
+      } else cleanValues[v.code] = raw;
     });
 
     const check = stats.validateRecord(study, cleanValues);
@@ -725,24 +954,17 @@
           values: cleanValues,
           authorName: appState.cloudSession.authorName
         });
-
         if (appState.editingRecordId) {
           const idx = study.records.findIndex(r => r.id === appState.editingRecordId);
           if (idx !== -1) study.records[idx] = res.record;
           toast(`Đã cập nhật bản ghi ${res.record.recordCode} lên Cloud.`, 'success');
         } else {
           study.records.push(res.record);
-          toast(
-            check.hasWarnings
-              ? `Đã lưu ${res.record.recordCode} lên Cloud (lưu ý: có cảnh báo ngưỡng).`
-              : `Đã lưu bản ghi ${res.record.recordCode} lên Cloud!`,
-            check.hasWarnings ? 'warning' : 'success'
-          );
+          toast(`Đã lưu bản ghi ${res.record.recordCode} lên Cloud!`, check.hasWarnings ? 'warning' : 'success');
         }
         appState.cloudTotalRecords = res.totalRecords;
         appState.cloudNextRecordCode = res.nextRecordCode;
       } else {
-        // Local mode
         const dup = (study.records || []).find(r =>
           r.recordCode.toLowerCase() === recordCode.toLowerCase() && r.id !== appState.editingRecordId
         );
@@ -754,9 +976,7 @@
         const now = new Date().toISOString();
         if (appState.editingRecordId) {
           const idx = study.records.findIndex(r => r.id === appState.editingRecordId);
-          if (idx !== -1) {
-            study.records[idx] = { ...study.records[idx], recordCode, updatedAt: now, values: cleanValues };
-          }
+          if (idx !== -1) study.records[idx] = { ...study.records[idx], recordCode, updatedAt: now, values: cleanValues };
           persistLocal();
           toast(`Đã cập nhật bản ghi ${recordCode}.`, 'success');
         } else {
@@ -777,9 +997,8 @@
       renderShell();
       renderRecentRecords();
 
-      if (goToTable) {
-        switchTab('table');
-      } else {
+      if (goToTable) switchTab('table');
+      else {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         const firstInput = document.querySelector('#entrySectionsContainer input, #entrySectionsContainer textarea');
         if (firstInput) firstInput.focus();
@@ -800,7 +1019,7 @@
 
     const container = $('recentRecordsList');
     if (!records.length) {
-      container.innerHTML = `<div class="muted" style="padding:18px 10px; text-align:center; font-size:12.5px;">Chưa có bản ghi nào. Hãy nhập mẫu đầu tiên!</div>`;
+      container.innerHTML = `<div class="muted" style="padding:18px 10px; text-align:center; font-size:12.5px;">Chưa có bản ghi nào. Hãy nhập mẫu đầu tiên hoặc tải file kết quả!</div>`;
       return;
     }
 
@@ -832,7 +1051,6 @@
     const study = getActiveStudy();
     const rec = (study.records || []).find(r => r.id === recordId);
     if (!rec) return;
-
     try {
       if (isCloud()) {
         const res = await cloud.upsertCloudRecord({
@@ -879,7 +1097,6 @@
     const vars = study.variables || [];
     const records = study.records || [];
 
-    // Populate author filter dropdown for admins
     const authorSelect = $('tableAuthorFilter');
     const authors = Array.from(new Set(records.map(r => (r.enteredBy || '').trim()).filter(Boolean))).sort();
     const prevAuthor = appState.tableAuthorFilter;
@@ -926,11 +1143,16 @@
       wrapper.innerHTML = `
         <div class="empty-state">
           <h4>${isCloud() && !isAdmin() ? 'Bạn chưa nhập bản ghi nào trong nghiên cứu này' : 'Chưa có dữ liệu nào được nhập'}</h4>
-          <p>Hãy bắt đầu nhập mẫu đầu tiên hoặc nhập hàng loạt từ file CSV.</p>
-          <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btnEmptyGoEntry">+ Nhập mẫu đầu tiên</button>
+          <p>Bạn có thể nhập thủ công hoặc tải lên file kết quả Excel/CSV để hệ thống tự chuyển đổi.</p>
+          <div style="display:flex; justify-content:center; gap:10px; margin-top:12px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btnEmptyGoEntry">+ Nhập mẫu đầu tiên</button>
+            <button type="button" class="btn btn-secondary" id="btnEmptyTableImport">&#8679; Nhập từ File kết quả (.xlsx / .csv)</button>
+          </div>
         </div>`;
       const btn = $('btnEmptyGoEntry');
       if (btn) btn.addEventListener('click', () => { resetEntryForm(false); switchTab('entry'); });
+      const impBtn = $('btnEmptyTableImport');
+      if (impBtn) impBtn.addEventListener('click', openImportModal);
       $('dataTableFooter').textContent = '0 bản ghi';
       return;
     }
@@ -945,12 +1167,10 @@
             <input type="checkbox" id="chkSelectAllRows" ${allChecked ? 'checked' : ''} aria-label="Chọn tất cả" />
           </th>
           <th class="sortable" data-sort="recordCode" style="min-width:105px;">
-            Mã bản ghi${sortArrow('recordCode')}
-            <span class="th-sub">Ma_Ban_Ghi</span>
+            Mã bản ghi${sortArrow('recordCode')}<span class="th-sub">Ma_Ban_Ghi</span>
           </th>
           <th class="sortable" data-sort="enteredBy" style="min-width:130px;">
-            Người nhập${sortArrow('enteredBy')}
-            <span class="th-sub">Nguoi_Nhap</span>
+            Người nhập${sortArrow('enteredBy')}<span class="th-sub">Nguoi_Nhap</span>
           </th>
           <th style="min-width:110px;">Trạng thái</th>
           ${vars.map(v => `
@@ -985,9 +1205,7 @@
           const n = stats.toNumber(raw);
           if (Number.isFinite(n)) {
             if ((v.min !== undefined && v.min !== '' && v.min !== null && n < Number(v.min)) ||
-                (v.max !== undefined && v.max !== '' && v.max !== null && n > Number(v.max))) {
-              cls.push('cell-warn');
-            }
+                (v.max !== undefined && v.max !== '' && v.max !== null && n > Number(v.max))) cls.push('cell-warn');
           }
         }
         return `<td class="${cls.join(' ')}" style="white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis;" title="${esc(formatted)}">${esc(formatted)}</td>`;
@@ -995,9 +1213,7 @@
 
       return `
         <tr data-row-id="${esc(rec.id)}">
-          <td class="sticky-col-left">
-            <input type="checkbox" class="row-select-chk" data-rec-id="${esc(rec.id)}" ${checked ? 'checked' : ''} />
-          </td>
+          <td class="sticky-col-left"><input type="checkbox" class="row-select-chk" data-rec-id="${esc(rec.id)}" ${checked ? 'checked' : ''} /></td>
           <td class="mono" style="font-weight:700; white-space:nowrap;">${esc(rec.recordCode)}</td>
           <td style="white-space:nowrap;">${esc(rec.enteredBy || '—')}</td>
           <td><span class="quality-badge ${st.cls}">${st.text}</span></td>
@@ -1008,10 +1224,7 @@
             <button type="button" class="btn-icon danger" data-row-del="${esc(rec.id)}" title="Xóa">&#128465;</button>
           </td>
         </tr>`;
-    }).join('') + `</tbody>` : `
-      <tbody>
-        <tr><td colspan="${vars.length + 5}" class="empty-state">Không tìm thấy bản ghi nào khớp với bộ lọc hiện tại.</td></tr>
-      </tbody>`;
+    }).join('') + `</tbody>` : `<tbody><tr><td colspan="${vars.length + 5}" class="empty-state">Không tìm thấy bản ghi nào khớp với bộ lọc hiện tại.</td></tr></tbody>`;
 
     wrapper.innerHTML = `<table class="data-table">${thead}${tbody}</table>`;
     $('dataTableFooter').innerHTML = `
@@ -1056,13 +1269,16 @@
     const study = getActiveStudy();
     if (!study) return;
     const vars = study.variables || [];
-    const wrapper = $('variablesTableWrapper');
 
+    $('currentVarCountLabel').textContent = vars.length;
+    $('inputTargetVarCount').value = vars.length;
+
+    const wrapper = $('variablesTableWrapper');
     if (!vars.length) {
       wrapper.innerHTML = `
         <div class="empty-state">
           <h4>Chưa có biến số nào</h4>
-          <p>Nhấn <strong>+ Thêm biến số mới</strong> để xây dựng bộ câu hỏi riêng cho nghiên cứu này.</p>
+          <p>Nhập <strong>Tổng số biến</strong> ở thanh phía trên rồi bấm <strong>Áp dụng</strong>, hoặc tải lên file kết quả Excel/CSV để tự động sinh biến.</p>
         </div>`;
       return;
     }
@@ -1120,6 +1336,43 @@
       </table>`;
   }
 
+  async function applyTargetVariableCount() {
+    const study = getActiveStudy();
+    if (!study) return;
+    const target = parseInt($('inputTargetVarCount').value, 10);
+    if (!Number.isFinite(target) || target < 0 || target > 150) {
+      toast('Tổng số biến cần nằm trong khoảng 0 đến 150.', 'error');
+      return;
+    }
+
+    const current = (study.variables || []).length;
+    if (target === current) {
+      toast(`Nghiên cứu đang có đúng ${current} biến.`, 'success');
+      return;
+    }
+
+    let nextVars;
+    if (target > current) {
+      const toAdd = generatePlaceholderVariables(target - current, study.variables);
+      nextVars = [...(study.variables || []), ...toAdd];
+    } else {
+      const diff = current - target;
+      if (!confirm(`Giảm từ ${current} xuống ${target} biến sẽ xóa ${diff} biến cuối cùng trong bảng. Tiếp tục?`)) return;
+      nextVars = (study.variables || []).slice(0, target);
+    }
+
+    $('btnApplyVarCount').disabled = true;
+    try {
+      await syncStudyVariablesToBackend(nextVars);
+      renderVariablesView();
+      toast(`Đã cập nhật tổng số biến thành ${target} biến.`, 'success');
+    } catch (err) {
+      toast('Lỗi cập nhật số biến: ' + err.message, 'error');
+    } finally {
+      $('btnApplyVarCount').disabled = false;
+    }
+  }
+
   async function syncStudyVariablesToBackend(newVariables, renameFrom, renameTo) {
     const study = getActiveStudy();
     if (isCloud()) {
@@ -1163,7 +1416,7 @@
     $('varLabel').value = v ? v.label : '';
     $('varCode').value = v ? v.code : '';
     $('varType').value = v ? v.type : 'number';
-    $('varSection').value = v ? (v.section || '') : (study.variables.length ? study.variables[study.variables.length - 1].section || 'Thông tin chung' : 'I. Thông tin chung');
+    $('varSection').value = v ? (v.section || '') : (study.variables.length ? study.variables[study.variables.length - 1].section || 'Thông tin chung' : 'Thông tin nghiên cứu');
     $('varUnit').value = v ? (v.unit || '') : '';
     $('varMin').value = (v && v.min !== undefined && v.min !== null) ? v.min : '';
     $('varMax').value = (v && v.max !== undefined && v.max !== null) ? v.max : '';
@@ -1202,8 +1455,7 @@
   }
 
   function renderOptionEditorRows(options) {
-    const list = $('varOptionsList');
-    list.innerHTML = options.map(opt => `
+    $('varOptionsList').innerHTML = options.map(opt => `
       <div class="option-editor-row">
         <input type="text" class="input-control mono opt-code-input" value="${esc(opt.code)}" placeholder="Mã (1)" />
         <input type="text" class="input-control opt-label-input" value="${esc(opt.label)}" placeholder="Nhãn hiển thị" />
@@ -1219,21 +1471,12 @@
     const type = $('varType').value;
 
     if (!label) { toast('Vui lòng nhập Nhãn biến.', 'error'); return; }
-
-    const dup = (study.variables || []).find(v =>
-      v.code.toLowerCase() === code.toLowerCase() && v.id !== appState.editingVarId
-    );
-    if (dup) {
-      toast(`Mã biến "${code}" đã tồn tại. Vui lòng chọn mã khác.`, 'error');
-      $('varCode').focus();
-      return;
-    }
+    const dup = (study.variables || []).find(v => v.code.toLowerCase() === code.toLowerCase() && v.id !== appState.editingVarId);
+    if (dup) { toast(`Mã biến "${code}" đã tồn tại. Vui lòng chọn mã khác.`, 'error'); $('varCode').focus(); return; }
 
     const varData = {
       id: appState.editingVarId || ResData.uid('v'),
-      code,
-      label,
-      type,
+      code, label, type,
       section: $('varSection').value.trim() || 'Thông tin chung',
       required: $('varRequired').checked,
       helpText: $('varHelp').value.trim()
@@ -1251,30 +1494,19 @@
         code: row.querySelector('.opt-code-input').value.trim(),
         label: row.querySelector('.opt-label-input').value.trim()
       })).filter(o => o.code !== '' || o.label !== '');
-
       if (!opts.length) { toast('Vui lòng thêm ít nhất 1 lựa chọn mã hóa.', 'error'); return; }
-      varData.options = opts.map((o, idx) => ({
-        code: o.code || String(idx + 1),
-        label: o.label || ('Mức ' + (o.code || idx + 1))
-      }));
+      varData.options = opts.map((o, idx) => ({ code: o.code || String(idx + 1), label: o.label || ('Mức ' + (o.code || idx + 1)) }));
     }
 
     const nextVars = study.variables.map(v => ({ ...v }));
-    let renameFrom = null;
-    let renameTo = null;
-
+    let renameFrom = null, renameTo = null;
     if (appState.editingVarId) {
       const idx = nextVars.findIndex(v => v.id === appState.editingVarId);
       if (idx !== -1) {
-        if (nextVars[idx].code !== varData.code) {
-          renameFrom = nextVars[idx].code;
-          renameTo = varData.code;
-        }
+        if (nextVars[idx].code !== varData.code) { renameFrom = nextVars[idx].code; renameTo = varData.code; }
         nextVars[idx] = varData;
       }
-    } else {
-      nextVars.push(varData);
-    }
+    } else nextVars.push(varData);
 
     $('btnSaveVariable').disabled = true;
     try {
@@ -1290,7 +1522,7 @@
   }
 
   /* ==========================================================================
-     VIEW 4: DESCRIPTIVE STATISTICS (ADMIN ONLY)
+     VIEW 4: DESCRIPTIVE STATISTICS & VIEW 5: EXPORT EXCEL
      ========================================================================== */
   function renderStatsView() {
     renderShell();
@@ -1299,28 +1531,10 @@
     const summary = stats.computeStudySummary(study);
 
     $('statsKpiGrid').innerHTML = `
-      <div class="kpi-card">
-        <div class="kpi-label">Tổng cỡ mẫu (N)</div>
-        <div class="kpi-value">${summary.recordCount}</div>
-        <div class="kpi-sub">Bản ghi toàn nghiên cứu</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Tỷ lệ hoàn thiện dữ liệu</div>
-        <div class="kpi-value" style="color:var(--primary);">${summary.completionRate}%</div>
-        <div class="kpi-sub">Trên tổng số ${summary.recordCount * summary.variableCount} ô dữ liệu</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Tổng số biến số</div>
-        <div class="kpi-value">${summary.variableCount}</div>
-        <div class="kpi-sub">${summary.numericSummaries.length} định lượng/thang điểm • ${summary.categoricalSummaries.length} định tính</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Cần kiểm tra lại</div>
-        <div class="kpi-value" style="color:${(summary.incompleteRecords + summary.warningRecords) > 0 ? 'var(--warning)' : 'var(--success)'};">
-          ${summary.incompleteRecords + summary.warningRecords}
-        </div>
-        <div class="kpi-sub">${summary.incompleteRecords} thiếu bắt buộc • ${summary.warningRecords} cảnh báo ngưỡng</div>
-      </div>`;
+      <div class="kpi-card"><div class="kpi-label">Tổng cỡ mẫu (N)</div><div class="kpi-value">${summary.recordCount}</div><div class="kpi-sub">Bản ghi toàn nghiên cứu</div></div>
+      <div class="kpi-card"><div class="kpi-label">Tỷ lệ hoàn thiện dữ liệu</div><div class="kpi-value" style="color:var(--primary);">${summary.completionRate}%</div><div class="kpi-sub">Trên tổng số ${summary.recordCount * summary.variableCount} ô dữ liệu</div></div>
+      <div class="kpi-card"><div class="kpi-label">Tổng số biến số</div><div class="kpi-value">${summary.variableCount}</div><div class="kpi-sub">${summary.numericSummaries.length} định lượng/thang điểm • ${summary.categoricalSummaries.length} định tính</div></div>
+      <div class="kpi-card"><div class="kpi-label">Cần kiểm tra lại</div><div class="kpi-value" style="color:${(summary.incompleteRecords + summary.warningRecords) > 0 ? 'var(--warning)' : 'var(--success)'};">${summary.incompleteRecords + summary.warningRecords}</div><div class="kpi-sub">${summary.incompleteRecords} thiếu bắt buộc • ${summary.warningRecords} cảnh báo ngưỡng</div></div>`;
 
     const numWrap = $('numericStatsWrapper');
     if (!summary.numericSummaries.length) {
@@ -1328,35 +1542,18 @@
     } else {
       numWrap.innerHTML = `
         <table class="data-table">
-          <thead>
-            <tr>
-              <th>Biến số</th>
-              <th class="num-cell" style="text-align:right;">N hợp lệ</th>
-              <th class="num-cell" style="text-align:right;">Thiếu</th>
-              <th class="num-cell" style="text-align:right;">Trung bình (Mean)</th>
-              <th class="num-cell" style="text-align:right;">Độ lệch chuẩn (SD)</th>
-              <th class="num-cell" style="text-align:right;">Trung vị (Median)</th>
-              <th class="num-cell" style="text-align:right;">Q1 – Q3 (IQR)</th>
-              <th class="num-cell" style="text-align:right;">Min – Max</th>
-            </tr>
-          </thead>
+          <thead><tr><th>Biến số</th><th class="num-cell" style="text-align:right;">N hợp lệ</th><th class="num-cell" style="text-align:right;">Thiếu</th><th class="num-cell" style="text-align:right;">Mean</th><th class="num-cell" style="text-align:right;">SD</th><th class="num-cell" style="text-align:right;">Median</th><th class="num-cell" style="text-align:right;">Q1 – Q3</th><th class="num-cell" style="text-align:right;">Min – Max</th></tr></thead>
           <tbody>
             ${summary.numericSummaries.map(item => {
               const s = item.stats;
-              return `
-                <tr>
-                  <td>
-                    <strong>${esc(item.variable.label)}</strong>
-                    <span class="th-sub">${esc(item.variable.code)}${item.variable.unit ? ' (' + esc(item.variable.unit) + ')' : ''}</span>
-                  </td>
-                  <td class="num-cell">${s.n}</td>
-                  <td class="num-cell ${s.missing > 0 ? 'muted' : ''}">${s.missing}</td>
-                  <td class="num-cell" style="font-weight:700; color:var(--primary);">${stats.fmtNum(s.mean, 2)}</td>
-                  <td class="num-cell">${stats.fmtNum(s.sd, 2)}</td>
-                  <td class="num-cell">${stats.fmtNum(s.median, 2)}</td>
-                  <td class="num-cell">${s.q1 !== null ? `${stats.fmtNum(s.q1, 2)} – ${stats.fmtNum(s.q3, 2)}` : '—'}</td>
-                  <td class="num-cell">${s.min !== null ? `${s.min} – ${s.max}` : '—'}</td>
-                </tr>`;
+              return `<tr>
+                <td><strong>${esc(item.variable.label)}</strong><span class="th-sub">${esc(item.variable.code)}${item.variable.unit ? ' (' + esc(item.variable.unit) + ')' : ''}</span></td>
+                <td class="num-cell">${s.n}</td><td class="num-cell ${s.missing > 0 ? 'muted' : ''}">${s.missing}</td>
+                <td class="num-cell" style="font-weight:700; color:var(--primary);">${stats.fmtNum(s.mean, 2)}</td>
+                <td class="num-cell">${stats.fmtNum(s.sd, 2)}</td><td class="num-cell">${stats.fmtNum(s.median, 2)}</td>
+                <td class="num-cell">${s.q1 !== null ? `${stats.fmtNum(s.q1, 2)} – ${stats.fmtNum(s.q3, 2)}` : '—'}</td>
+                <td class="num-cell">${s.min !== null ? `${s.min} – ${s.max}` : '—'}</td>
+              </tr>`;
             }).join('')}
           </tbody>
         </table>`;
@@ -1370,28 +1567,14 @@
         const st = item.stats;
         const bars = st.items.map(opt => `
           <div class="freq-row">
-            <div class="freq-row-head">
-              <span><code>${esc(opt.code)}</code> ${esc(opt.label)}</span>
-              <strong>${opt.count} <span class="muted">(${opt.pct.toFixed(1)}%)</span></strong>
-            </div>
-            <div class="freq-bar-track">
-              <div class="freq-bar-fill" style="width:${Math.min(100, opt.pct).toFixed(1)}%"></div>
-            </div>
+            <div class="freq-row-head"><span><code>${esc(opt.code)}</code> ${esc(opt.label)}</span><strong>${opt.count} <span class="muted">(${opt.pct.toFixed(1)}%)</span></strong></div>
+            <div class="freq-bar-track"><div class="freq-bar-fill" style="width:${Math.min(100, opt.pct).toFixed(1)}%"></div></div>
           </div>`).join('');
-
-        return `
-          <div class="cat-stat-box">
-            <div class="cat-stat-title">${esc(item.variable.label)}</div>
-            <div class="cat-stat-meta"><code>${esc(item.variable.code)}</code> • Hợp lệ: ${st.validN} • Khuyết: ${st.missing}</div>
-            ${bars}
-          </div>`;
+        return `<div class="cat-stat-box"><div class="cat-stat-title">${esc(item.variable.label)}</div><div class="cat-stat-meta"><code>${esc(item.variable.code)}</code> • Hợp lệ: ${st.validN} • Khuyết: ${st.missing}</div>${bars}</div>`;
       }).join('');
     }
   }
 
-  /* ==========================================================================
-     VIEW 5: EXPORT EXCEL & BACKUP (ADMIN ONLY)
-     ========================================================================== */
   function getExportOptionsFromUI() {
     const formatRadio = document.querySelector('input[name="exportFormat"]:checked');
     return {
@@ -1423,19 +1606,15 @@
     if (!study) return;
     const opts = getExportOptionsFromUI();
     const sheets = exporter.buildExportSheets(study, opts);
-
     if (appState.previewSheetIdx >= sheets.length) appState.previewSheetIdx = 0;
 
     $('previewSheetCount').textContent = `${sheets.length} sheet`;
     $('previewSheetTabs').innerHTML = sheets.map((sh, i) => `
-      <button type="button" class="sheet-tab-btn${i === appState.previewSheetIdx ? ' active' : ''}" data-preview-sheet="${i}">
-        ${esc(sh.name)}
-      </button>`).join('');
+      <button type="button" class="sheet-tab-btn${i === appState.previewSheetIdx ? ' active' : ''}" data-preview-sheet="${i}">${esc(sh.name)}</button>`).join('');
 
     const activeSheet = sheets[appState.previewSheetIdx];
     const maxPreviewRows = 25;
     const rows = activeSheet.rows.slice(0, maxPreviewRows);
-
     const htmlRows = rows.map(row => {
       if (row.length === 0) return `<tr><td colspan="12" style="height:12px; background:var(--surface-subtle);"></td></tr>`;
       return `<tr>` + row.map(cell => {
@@ -1443,7 +1622,7 @@
         const val = isObj ? cell.v : cell;
         const st = isObj ? cell.s : 0;
         if (st === 1) return `<th style="background:#0f766e; color:#fff; font-weight:700; white-space:nowrap;">${esc(val)}</th>`;
-        if (st === 5) return `<td style="background:#ccfbf1; color:#0f766e; font-weight:700;" colspan="1">${esc(val)}</td>`;
+        if (st === 5) return `<td style="background:#ccfbf1; color:#0f766e; font-weight:700;">${esc(val)}</td>`;
         const isNum = typeof val === 'number';
         return `<td class="${isNum ? 'num-cell' : ''}" style="${st === 6 || st === 7 ? 'font-weight:600;' : ''}">${esc(val)}</td>`;
       }).join('') + `</tr>`;
@@ -1465,7 +1644,7 @@
   }
 
   /* ==========================================================================
-     STUDY SETTINGS MODAL
+     EDIT STUDY SETTINGS MODAL
      ========================================================================== */
   function openEditStudyModal() {
     const study = getActiveStudy();
@@ -1476,6 +1655,10 @@
     $('editStudyDesc').value = study.description || '';
     $('editNewEntryPin').value = '';
     $('editNewAdminPin').value = '';
+
+    const reqPin = study.requirePin !== false;
+    $('editRequirePinChk').checked = reqPin;
+    $('editPinInputsRow').classList.toggle('hidden', !reqPin);
     $('btnDeleteStudy').disabled = !isCloud() && appState.localData.studies.length <= 1;
     openModal('editStudyModalBackdrop');
   }
@@ -1484,11 +1667,9 @@
      EVENT WIRING
      ========================================================================== */
   function bindEvents() {
-    // Sidebar navigation
     document.querySelectorAll('.nav-item').forEach(btn => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
-
     $('btnMobileMenu').addEventListener('click', () => $('sidebar').classList.toggle('open'));
 
     // Study Switcher
@@ -1499,11 +1680,7 @@
         const target = saved[idx];
         if (!target) return;
         try {
-          await connectToCloudStudy({
-            studyCode: target.code,
-            pin: target.pin,
-            authorName: target.authorName
-          });
+          await connectToCloudStudy({ studyCode: target.code, pin: target.pin, authorName: target.authorName });
         } catch (err) {
           toast('Không thể mở nghiên cứu này: ' + err.message, 'error');
           openCloudGate('join', target.code);
@@ -1518,32 +1695,33 @@
       }
     });
 
-    $('btnOpenGate').addEventListener('click', () => openCloudGate('join'));
+    // "+ Tạo / Mở" button: if in Local mode, opens directly on Create tab with Local selected!
+    $('btnOpenGate').addEventListener('click', () => openCloudGate(isCloud() ? 'create' : 'create', '', isCloud() ? 'cloud' : 'local'));
     $('btnSwitchAccount').addEventListener('click', () => openCloudGate('join'));
     $('btnShareStudy').addEventListener('click', () => openShareModal(null));
     $('btnTopShare').addEventListener('click', () => openShareModal(null));
     $('btnEditStudy').addEventListener('click', openEditStudyModal);
     $('btnSyncCloud').addEventListener('click', () => syncActiveCloudStudy(true));
 
-    // Topbar & Sidebar quick buttons
+    // Open Smart Importer buttons (everywhere!)
+    ['btnTopImportFile', 'btnSideImportFile', 'btnTableImportFile', 'btnVarsImportFile', 'btnExportOpenImporter'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('click', openImportModal);
+    });
+
     $('btnTopNewRecord').addEventListener('click', () => { resetEntryForm(false); switchTab('entry'); });
     $('btnTopExport').addEventListener('click', () => switchTab('export'));
     $('btnSidebarQuickExport').addEventListener('click', () => {
-      triggerExcelExport({
-        formatMode: 'both',
-        includeCodebook: true,
-        includeStats: true,
-        expandMultiChoice: true,
-        includeMetadata: true,
-        missingValue: 'blank'
-      });
+      triggerExcelExport({ formatMode: 'both', includeCodebook: true, includeStats: true, expandMultiChoice: true, includeMetadata: true, missingValue: 'blank' });
     });
     $('btnStatsExportExcel').addEventListener('click', () => switchTab('export'));
 
-    /* ----- Cloud Access Gate Events ----- */
-    document.querySelectorAll('.gate-tab').forEach(btn => {
+    /* ----- Study Portal (Join / Create Cloud or Local) ----- */
+    document.querySelectorAll('.gate-tab[data-gate-tab]').forEach(btn => {
       btn.addEventListener('click', () => setGateTab(btn.dataset.gateTab));
     });
+    document.querySelectorAll('input[name="createStorageMode"]').forEach(r => r.addEventListener('change', updateCreateFormVisibility));
+    document.querySelectorAll('input[name="createRequirePin"]').forEach(r => r.addEventListener('change', updateCreateFormVisibility));
 
     $('savedCloudStudiesList').addEventListener('click', async (e) => {
       const rmBtn = e.target.closest('[data-remove-saved]');
@@ -1551,28 +1729,18 @@
         e.stopPropagation();
         const idx = parseInt(rmBtn.dataset.removeSaved, 10);
         const saved = cloud.loadSavedCloudStudies();
-        if (saved[idx]) {
-          cloud.removeCloudStudyShortcut(saved[idx].code, saved[idx].role);
-          openCloudGate('join');
-        }
+        if (saved[idx]) { cloud.removeCloudStudyShortcut(saved[idx].code, saved[idx].role); openCloudGate('join'); }
         return;
       }
       const itemEl = e.target.closest('[data-saved-idx]');
       if (!itemEl) return;
-      const idx = parseInt(itemEl.dataset.savedIdx, 10);
       const saved = cloud.loadSavedCloudStudies();
-      const target = saved[idx];
+      const target = saved[parseInt(itemEl.dataset.savedIdx, 10)];
       if (!target) return;
       try {
-        await connectToCloudStudy({
-          studyCode: target.code,
-          pin: target.pin,
-          authorName: target.authorName
-        });
+        await connectToCloudStudy({ studyCode: target.code, pin: target.pin, authorName: target.authorName });
         closeModal('cloudGateBackdrop');
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+      } catch (err) { toast(err.message, 'error'); }
     });
 
     $('btnFillDemoAdmin').addEventListener('click', () => {
@@ -1591,12 +1759,12 @@
       const studyCode = $('joinStudyCode').value.trim();
       const authorName = $('joinAuthorName').value.trim();
       const pin = $('joinStudyPin').value.trim();
-      if (!studyCode || !authorName || !pin) {
-        toast('Vui lòng điền đầy đủ Mã nghiên cứu, Họ tên và Mã truy cập.', 'error');
+      if (!studyCode || !authorName) {
+        toast('Vui lòng nhập Mã nghiên cứu và Họ tên của bạn.', 'error');
         return;
       }
       $('btnJoinSubmit').disabled = true;
-      $('btnJoinSubmit').textContent = 'Đang xác thực...';
+      $('btnJoinSubmit').textContent = 'Đang mở...';
       try {
         await connectToCloudStudy({ studyCode, pin, authorName });
         closeModal('cloudGateBackdrop');
@@ -1615,20 +1783,7 @@
       resetEntryForm(false);
       renderShell();
       switchTab('entry');
-      toast('Đang dùng chế độ Cục bộ (Offline trên trình duyệt này).', 'success');
-    });
-
-    // Create Cloud Study Form
-    $('templateGrid').addEventListener('click', (e) => {
-      const card = e.target.closest('.template-card');
-      if (!card) return;
-      appState.selectedTemplateKey = card.dataset.tpl;
-      $('templateGrid').querySelectorAll('.template-card').forEach(c => c.classList.toggle('selected', c === card));
-      const tpl = ResData.templates[appState.selectedTemplateKey];
-      if (tpl) {
-        const sample = tpl.create();
-        $('newStudyPrefix').value = sample.idPrefix || 'NC';
-      }
+      toast('Đã chuyển sang chế độ Cục bộ (Offline trên máy này).', 'success');
     });
 
     $('newStudyName').addEventListener('input', (e) => {
@@ -1639,37 +1794,68 @@
     });
     $('newStudyCode').addEventListener('input', () => { $('newStudyCode').dataset.touched = '1'; });
 
-    $('createCloudStudyForm').addEventListener('submit', async (e) => {
+    $('createStudyForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const storageMode = (document.querySelector('input[name="createStorageMode"]:checked') || {}).value || 'cloud';
       const name = $('newStudyName').value.trim();
       const code = $('newStudyCode').value.trim();
-      const creatorName = $('newStudyCreator').value.trim();
       const idPrefix = $('newStudyPrefix').value.trim() || 'NC';
-      const adminPin = $('newAdminPin').value.trim();
-      const entryPin = $('newEntryPin').value.trim();
       const description = $('newStudyDesc').value.trim();
+      const varCount = Math.max(0, Math.min(150, parseInt($('newStudyVarCount').value || '0', 10) || 0));
+      const initialVars = generatePlaceholderVariables(varCount, []);
 
-      if (adminPin === entryPin) {
+      if (storageMode === 'local') {
+        // Create new LOCAL study cleanly!
+        if (!appState.localData) appState.localData = storage.loadState();
+        const now = new Date().toISOString();
+        const newLocal = {
+          id: ResData.uid('study'),
+          name,
+          code: code || ('NC-' + new Date().getFullYear()),
+          description,
+          idPrefix,
+          createdAt: now,
+          updatedAt: now,
+          variables: initialVars,
+          records: []
+        };
+        appState.mode = 'local';
+        appState.localData.studies.push(newLocal);
+        appState.localData.activeStudyId = newLocal.id;
+        persistLocal();
+        closeModal('cloudGateBackdrop');
+        $('createStudyForm').reset();
+        $('newStudyVarCount').value = 5;
+        delete $('newStudyCode').dataset.touched;
+        resetEntryForm(false);
+        renderShell();
+        switchTab(varCount > 0 ? 'variables' : 'entry');
+        toast(`Đã tạo nghiên cứu cục bộ "${newLocal.name}" (${varCount} biến)!`, 'success');
+        return;
+      }
+
+      // Create new CLOUD study (Open or Password-protected)
+      const creatorName = $('newStudyCreator').value.trim();
+      const requirePin = ((document.querySelector('input[name="createRequirePin"]:checked') || {}).value === 'true');
+      const adminPin = requirePin ? $('newAdminPin').value.trim() : '';
+      const entryPin = requirePin ? $('newEntryPin').value.trim() : '';
+
+      if (requirePin && adminPin === entryPin) {
         toast('Mã Quản trị và Mã Cộng tác viên phải khác nhau.', 'error');
         return;
       }
 
-      const tpl = ResData.templates[appState.selectedTemplateKey] || ResData.templates.blank;
-      const built = tpl.create(name);
-
-      $('btnCreateCloudSubmit').disabled = true;
-      $('btnCreateCloudSubmit').textContent = 'Đang khởi tạo trên Supabase...';
+      $('btnCreateStudySubmit').disabled = true;
+      $('btnCreateStudySubmit').textContent = 'Đang khởi tạo trên Supabase...';
       try {
         const created = await cloud.createCloudStudy({
-          name,
-          code,
-          description: description || built.description,
-          idPrefix,
-          variables: built.variables,
+          name, code, description, idPrefix,
+          variables: initialVars,
+          requirePin,
           adminPin,
           entryPin,
           creatorName,
-          initialRecords: [] // Fresh clean study
+          initialRecords: []
         });
 
         await connectToCloudStudy({
@@ -1679,17 +1865,98 @@
           silent: true
         });
         closeModal('cloudGateBackdrop');
-        $('createCloudStudyForm').reset();
+        $('createStudyForm').reset();
+        $('newStudyVarCount').value = 5;
         delete $('newStudyCode').dataset.touched;
-        toast(`Đã tạo nghiên cứu "${created.study.name}" (${created.study.code}) trên Cloud!`, 'success');
-        openShareModal({ adminPin, entryPin });
+        switchTab(varCount > 0 ? 'variables' : 'entry');
+        toast(`Đã tạo nghiên cứu Cloud "${created.study.name}" (${varCount} biến)!`, 'success');
+        openShareModal(requirePin ? { adminPin, entryPin } : null);
       } catch (err) {
         toast('Lỗi tạo nghiên cứu: ' + err.message, 'error');
       } finally {
-        $('btnCreateCloudSubmit').disabled = false;
-        $('btnCreateCloudSubmit').textContent = 'Tạo nghiên cứu trên Cloud';
+        $('btnCreateStudySubmit').disabled = false;
+        updateCreateFormVisibility();
       }
     });
+
+    /* ----- Smart Importer Modal Events ----- */
+    document.querySelectorAll('.gate-tab[data-import-tab]').forEach(btn => {
+      btn.addEventListener('click', () => setImportTab(btn.dataset.importTab));
+    });
+
+    const dropzone = $('importDropzone');
+    const fileInput = $('importFileInput');
+    $('btnPickImportFile').addEventListener('click', (e) => { e.stopPropagation(); fileInput.click(); });
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('drag-over'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
+    dropzone.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('drag-over');
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) await handleImportFileSelected(file);
+    });
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) await handleImportFileSelected(file);
+      e.target.value = '';
+    });
+
+    async function handleImportFileSelected(file) {
+      try {
+        const parsed = await importer.parseUploadedFile(file);
+        loadParsedImportData(parsed);
+        toast(`Đã đọc file "${file.name}" (${parsed.sheets[0].matrix.length - 1} dòng).`, 'success');
+      } catch (err) {
+        toast('Lỗi đọc file: ' + err.message, 'error');
+      }
+    }
+
+    $('btnParsePastedData').addEventListener('click', () => {
+      try {
+        const parsed = importer.parsePastedText($('importPasteTextarea').value);
+        loadParsedImportData(parsed);
+        toast(`Đã phân tích ${parsed.sheets[0].matrix.length - 1} dòng dữ liệu.`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('importSheetSelect').addEventListener('change', (e) => {
+      appState.importSheetIdx = parseInt(e.target.value, 10) || 0;
+      analyzeSelectedImportSheet();
+    });
+
+    $('btnImportAutoCreateAll').addEventListener('click', () => {
+      appState.importColConfigs.forEach(cfg => {
+        if (cfg.targetAction === 'skip') cfg.targetAction = 'create';
+      });
+      renderImportMappingTable();
+      renderImportConvertedPreview();
+    });
+
+    $('btnImportMatchOnly').addEventListener('click', () => {
+      appState.importColConfigs.forEach(cfg => {
+        if (cfg.targetAction === 'create') cfg.targetAction = 'skip';
+      });
+      renderImportMappingTable();
+      renderImportConvertedPreview();
+    });
+
+    $('importMappingBody').addEventListener('change', (e) => {
+      const idx = parseInt(e.target.dataset.colIdx, 10);
+      if (!Number.isFinite(idx)) return;
+      if (e.target.classList.contains('import-action-sel')) {
+        appState.importColConfigs[idx].targetAction = e.target.value;
+        renderImportMappingTable();
+        renderImportConvertedPreview();
+      } else if (e.target.classList.contains('import-type-sel')) {
+        appState.importColConfigs[idx].inferredType = e.target.value;
+        renderImportConvertedPreview();
+      }
+    });
+
+    $('btnConfirmImport').addEventListener('click', executeSmartImport);
 
     /* ----- Share Modal Events ----- */
     $('btnCopyShareCode').addEventListener('click', () => copyText($('shareCodeInput').value, 'Đã sao chép Mã nghiên cứu.'));
@@ -1697,17 +1964,21 @@
     $('btnCopyInviteMessage').addEventListener('click', () => {
       const study = getActiveStudy();
       const url = $('shareUrlInput').value;
-      const pinNote = appState.lastCreatedPins && !$('shareNewPinsBox').classList.contains('hidden')
-        ? appState.lastCreatedPins.entryPin
-        : '<Nhập Mã Cộng tác viên của nghiên cứu>';
-      const msg = [
+      const isOpen = study.requirePin === false;
+      const lines = [
         `Mời bạn tham gia nhập dữ liệu nghiên cứu: "${study.name}"`,
         `• Link nhập liệu: ${url}`,
-        `• Mã nghiên cứu: ${study.code}`,
-        `• Mã Cộng tác viên: ${pinNote}`,
-        `Hướng dẫn: Mở link, điền Họ tên của bạn và Mã Cộng tác viên để bắt đầu nhập phiếu.`
-      ].join('\n');
-      copyText(msg, 'Đã sao chép lời mời gửi Zalo/Email!');
+        `• Mã nghiên cứu: ${study.code}`
+      ];
+      if (isOpen) {
+        lines.push('• Mật khẩu: Không cần mật khẩu (Truy cập mở — chỉ cần điền Họ tên là nhập được ngay).');
+      } else {
+        const pinNote = appState.lastCreatedPins && !$('shareNewPinsBox').classList.contains('hidden')
+          ? appState.lastCreatedPins.entryPin
+          : '<Nhập Mã Cộng tác viên của nghiên cứu>';
+        lines.push(`• Mã Cộng tác viên: ${pinNote}`);
+      }
+      copyText(lines.join('\n'), 'Đã sao chép lời mời gửi Zalo/Email!');
     });
 
     /* ----- Data Entry Form Events ----- */
@@ -1747,9 +2018,7 @@
         const varCode = likertBtn.dataset.likertVar;
         const val = likertBtn.dataset.val;
         appState.draftValues[varCode] = appState.draftValues[varCode] === val ? '' : val;
-        likertBtn.closest('.likert-scale').querySelectorAll('.likert-btn').forEach(b => {
-          b.classList.toggle('selected', b.dataset.val === appState.draftValues[varCode]);
-        });
+        likertBtn.closest('.likert-scale').querySelectorAll('.likert-btn').forEach(b => b.classList.toggle('selected', b.dataset.val === appState.draftValues[varCode]));
         const v = (getActiveStudy().variables || []).find(item => item.code === varCode);
         if (v) checkLiveSingleValidation(v);
         updateEntryProgress();
@@ -1790,14 +2059,13 @@
       const editBtn = e.target.closest('[data-recent-edit]');
       if (editBtn) { loadRecordForEditing(editBtn.dataset.recentEdit); return; }
       const dupBtn = e.target.closest('[data-recent-dup]');
-      if (dupBtn) { duplicateRecord(dupBtn.dataset.recentDup); }
+      if (dupBtn) duplicateRecord(dupBtn.dataset.recentDup);
     });
 
     /* ----- Data Table Events ----- */
     $('tableSearch').addEventListener('input', (e) => { appState.tableSearch = e.target.value; renderTableView(); });
     $('tableQualityFilter').addEventListener('change', (e) => { appState.tableQualityFilter = e.target.value; renderTableView(); });
     $('tableAuthorFilter').addEventListener('change', (e) => { appState.tableAuthorFilter = e.target.value; renderTableView(); });
-
     $('displayModeControl').addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
@@ -1805,9 +2073,6 @@
       $('displayModeControl').querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
       renderTableView();
     });
-
-    $('btnTableImportCsv').addEventListener('click', () => $('fileImportCsv').click());
-
     $('btnDeleteSelected').addEventListener('click', () => {
       const ids = Array.from(appState.selectedRecordIds);
       if (!ids.length) return;
@@ -1855,8 +2120,10 @@
       }
     });
 
-    /* ----- Variable Designer Events ----- */
+    /* ----- Variable Designer & Total Variable Count Events ----- */
     $('btnAddVariable').addEventListener('click', () => openVariableModal(null));
+    $('btnApplyVarCount').addEventListener('click', applyTargetVariableCount);
+
     $('variablesTableWrapper').addEventListener('click', async (e) => {
       const study = getActiveStudy();
       const upBtn = e.target.closest('[data-var-up]');
@@ -1888,17 +2155,12 @@
         if (!v) return;
         if (!confirm(`Xóa biến "${v.label} (${v.code})"?`)) return;
         const nextVars = study.variables.filter(item => item.id !== vid);
-        try {
-          await syncStudyVariablesToBackend(nextVars);
-          renderVariablesView();
-          toast(`Đã xóa biến ${v.code}.`, 'success');
-        } catch (err) { toast(err.message, 'error'); }
+        try { await syncStudyVariablesToBackend(nextVars); renderVariablesView(); toast(`Đã xóa biến ${v.code}.`, 'success'); }
+        catch (err) { toast(err.message, 'error'); }
       }
     });
 
-    $('varLabel').addEventListener('input', (e) => {
-      if (!appState.varCodeManuallyEdited) $('varCode').value = ResData.slugifyVarCode(e.target.value);
-    });
+    $('varLabel').addEventListener('input', (e) => { if (!appState.varCodeManuallyEdited) $('varCode').value = ResData.slugifyVarCode(e.target.value); });
     $('varCode').addEventListener('input', () => { appState.varCodeManuallyEdited = true; });
     $('varType').addEventListener('change', toggleVariableTypePanels);
     $('variableForm').addEventListener('submit', saveVariableFromModal);
@@ -1908,15 +2170,11 @@
       const nextCode = list.children.length + 1;
       const row = document.createElement('div');
       row.className = 'option-editor-row';
-      row.innerHTML = `
-        <input type="text" class="input-control mono opt-code-input" value="${nextCode}" placeholder="Mã" />
-        <input type="text" class="input-control opt-label-input" value="" placeholder="Nhãn hiển thị" />
-        <button type="button" class="btn-icon danger btn-remove-opt" title="Xóa lựa chọn">&times;</button>`;
+      row.innerHTML = `<input type="text" class="input-control mono opt-code-input" value="${nextCode}" placeholder="Mã" /><input type="text" class="input-control opt-label-input" value="" placeholder="Nhãn hiển thị" /><button type="button" class="btn-icon danger btn-remove-opt" title="Xóa lựa chọn">&times;</button>`;
       list.appendChild(row);
       list.querySelectorAll('.btn-remove-opt').forEach(b => (b.disabled = list.children.length <= 1));
       row.querySelector('.opt-label-input').focus();
     });
-
     $('varOptionsList').addEventListener('click', (e) => {
       const rmBtn = e.target.closest('.btn-remove-opt');
       if (!rmBtn) return;
@@ -1925,27 +2183,12 @@
       rmBtn.closest('.option-editor-row').remove();
       list.querySelectorAll('.btn-remove-opt').forEach(b => (b.disabled = list.children.length <= 1));
     });
-
-    $('btnPresetLikert5').addEventListener('click', () => {
-      renderOptionEditorRows([
-        { code: '1', label: 'Rất không đồng ý' },
-        { code: '2', label: 'Không đồng ý' },
-        { code: '3', label: 'Trung lập' },
-        { code: '4', label: 'Đồng ý' },
-        { code: '5', label: 'Rất đồng ý' }
-      ]);
-    });
-    $('btnPresetLikert7').addEventListener('click', () => {
-      renderOptionEditorRows([
-        { code: '1', label: 'Hoàn toàn không đồng ý' },
-        { code: '2', label: 'Không đồng ý' },
-        { code: '3', label: 'Hơi không đồng ý' },
-        { code: '4', label: 'Trung lập' },
-        { code: '5', label: 'Hơi đồng ý' },
-        { code: '6', label: 'Đồng ý' },
-        { code: '7', label: 'Hoàn toàn đồng ý' }
-      ]);
-    });
+    $('btnPresetLikert5').addEventListener('click', () => renderOptionEditorRows([
+      { code: '1', label: 'Rất không đồng ý' }, { code: '2', label: 'Không đồng ý' }, { code: '3', label: 'Trung lập' }, { code: '4', label: 'Đồng ý' }, { code: '5', label: 'Rất đồng ý' }
+    ]));
+    $('btnPresetLikert7').addEventListener('click', () => renderOptionEditorRows([
+      { code: '1', label: 'Hoàn toàn không đồng ý' }, { code: '2', label: 'Không đồng ý' }, { code: '3', label: 'Hơi không đồng ý' }, { code: '4', label: 'Trung lập' }, { code: '5', label: 'Hơi đồng ý' }, { code: '6', label: 'Đồng ý' }, { code: '7', label: 'Hoàn toàn đồng ý' }
+    ]));
 
     /* ----- Export & Backup Events ----- */
     ['exportFormatRadios', 'optIncludeCodebook', 'optIncludeStats', 'optExpandMulti', 'optIncludeMeta', 'optMissingValue'].forEach(id => {
@@ -1957,21 +2200,10 @@
       appState.previewSheetIdx = parseInt(btn.dataset.previewSheet, 10);
       renderExportPreview();
     });
-
     $('btnDownloadXlsx').addEventListener('click', () => triggerExcelExport());
-    $('btnDownloadCsvCoded').addEventListener('click', () => {
-      const file = exporter.exportToCSV(getActiveStudy(), 'coded', getExportOptionsFromUI());
-      toast(`Đã xuất file ${file}`, 'success');
-    });
-    $('btnDownloadCsvLabeled').addEventListener('click', () => {
-      const file = exporter.exportToCSV(getActiveStudy(), 'labeled', getExportOptionsFromUI());
-      toast(`Đã xuất file ${file}`, 'success');
-    });
-
-    $('btnBackupJson').addEventListener('click', () => {
-      storage.exportProjectJSON(getActiveStudy());
-      toast('Đã tải xuống file sao lưu dự án (.json).', 'success');
-    });
+    $('btnDownloadCsvCoded').addEventListener('click', () => { toast(`Đã xuất file ${exporter.exportToCSV(getActiveStudy(), 'coded', getExportOptionsFromUI())}`, 'success'); });
+    $('btnDownloadCsvLabeled').addEventListener('click', () => { toast(`Đã xuất file ${exporter.exportToCSV(getActiveStudy(), 'labeled', getExportOptionsFromUI())}`, 'success'); });
+    $('btnBackupJson').addEventListener('click', () => { storage.exportProjectJSON(getActiveStudy()); toast('Đã tải xuống file sao lưu dự án (.json).', 'success'); });
     $('btnRestoreJson').addEventListener('click', () => $('fileRestoreJson').click());
     $('fileRestoreJson').addEventListener('change', (e) => {
       const file = e.target.files[0];
@@ -1996,40 +2228,11 @@
       reader.readAsText(file, 'utf-8');
     });
 
-    $('btnImportCsv').addEventListener('click', () => $('fileImportCsv').click());
-    $('fileImportCsv').addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const study = getActiveStudy();
-          const newRecs = exporter.importCSVIntoStudy(study, reader.result);
-          if (isCloud()) {
-            const res = await cloud.bulkImportCloudRecords({
-              studyCode: appState.cloudSession.studyCode,
-              pin: appState.cloudSession.pin,
-              records: newRecs.map(r => ({ recordCode: r.recordCode, values: r.values })),
-              authorName: appState.cloudSession.authorName
-            });
-            await syncActiveCloudStudy(false);
-            switchTab('table');
-            toast(`Đã nhập thành công ${res.importedCount} bản ghi từ CSV lên Cloud!`, 'success');
-          } else {
-            newRecs.forEach(r => (r.enteredBy = getCurrentAuthorName()));
-            study.records.push(...newRecs);
-            persistLocal();
-            renderShell();
-            switchTab('table');
-            toast(`Đã nhập thành công ${newRecs.length} bản ghi từ CSV!`, 'success');
-          }
-        } catch (err) { toast('Lỗi nhập CSV: ' + err.message, 'error'); }
-        e.target.value = '';
-      };
-      reader.readAsText(file, 'utf-8');
+    /* ----- Edit Study Settings Events ----- */
+    $('editRequirePinChk').addEventListener('change', (e) => {
+      $('editPinInputsRow').classList.toggle('hidden', !e.target.checked);
     });
 
-    /* ----- Edit Study Settings Events ----- */
     $('editStudyForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const study = getActiveStudy();
@@ -2040,30 +2243,33 @@
       $('btnSaveStudySettings').disabled = true;
       try {
         if (isCloud()) {
-          const newEntryPin = $('editNewEntryPin').value.trim() || null;
-          const newAdminPin = $('editNewAdminPin').value.trim() || null;
+          const requirePin = $('editRequirePinChk').checked;
+          const newEntryPin = requirePin ? ($('editNewEntryPin').value.trim() || null) : null;
+          const newAdminPin = requirePin ? ($('editNewAdminPin').value.trim() || null) : null;
           const res = await cloud.updateCloudStudy({
             studyCode: appState.cloudSession.studyCode,
             adminPin: appState.cloudSession.pin,
-            name,
-            description,
-            idPrefix,
+            name, description, idPrefix,
+            requirePin,
             newEntryPin,
             newAdminPin
           });
           study.name = res.study.name;
           study.description = res.study.description;
           study.idPrefix = res.study.idPrefix;
-          if (newAdminPin) {
+          study.requirePin = res.study.requirePin;
+          if (!requirePin) {
+            appState.cloudSession.pin = '';
+            appState.cloudSession.requirePin = false;
+            cloud.saveActiveSession(appState.cloudSession);
+          } else if (newAdminPin) {
             appState.cloudSession.pin = newAdminPin;
+            appState.cloudSession.requirePin = true;
             cloud.saveActiveSession(appState.cloudSession);
           }
           cloud.saveCloudStudyShortcut({
-            code: study.code,
-            name: study.name,
-            role: 'admin',
-            authorName: appState.cloudSession.authorName,
-            pin: appState.cloudSession.pin
+            code: study.code, name: study.name, role: 'admin',
+            authorName: appState.cloudSession.authorName, pin: appState.cloudSession.pin
           });
         } else {
           study.name = name;
@@ -2085,13 +2291,9 @@
       const study = getActiveStudy();
       if (!study) return;
       if (!confirm(`Xóa vĩnh viễn nghiên cứu "${study.name}" (${study.code}) cùng toàn bộ dữ liệu?`)) return;
-
       try {
         if (isCloud()) {
-          await cloud.deleteCloudStudy({
-            studyCode: appState.cloudSession.studyCode,
-            adminPin: appState.cloudSession.pin
-          });
+          await cloud.deleteCloudStudy({ studyCode: appState.cloudSession.studyCode, adminPin: appState.cloudSession.pin });
           cloud.removeCloudStudyShortcut(study.code);
           cloud.saveActiveSession(null);
           appState.cloudSession = null;
@@ -2108,14 +2310,13 @@
           closeModal('editStudyModalBackdrop');
           resetEntryForm(false);
           switchTab('entry');
-          toast('Đã xóa nghiên cứu.', 'success');
+          toast('Đã xóa nghiên cứu cục bộ.', 'success');
         }
       } catch (err) {
         toast('Lỗi xóa nghiên cứu: ' + err.message, 'error');
       }
     });
 
-    // Generic modal close
     document.querySelectorAll('[data-close]').forEach(btn => {
       btn.addEventListener('click', () => {
         if (btn.dataset.close === 'cloudGateBackdrop' && !getActiveStudy()) return;
@@ -2138,26 +2339,22 @@
     const urlCode = cloud.getStudyCodeFromUrl();
     const savedSession = cloud.loadActiveSession();
 
-    // If URL specifies a different study code than saved session, open gate prefilled for that study
     if (urlCode && (!savedSession || savedSession.studyCode.toLowerCase() !== urlCode.toLowerCase())) {
       renderShell();
       openCloudGate('join', urlCode);
       return;
     }
 
-    // Try auto-resuming last active Cloud session
-    if (savedSession && savedSession.studyCode && savedSession.pin) {
+    if (savedSession && savedSession.studyCode) {
       try {
         await connectToCloudStudy({
           studyCode: savedSession.studyCode,
-          pin: savedSession.pin,
+          pin: savedSession.pin || '',
           authorName: savedSession.authorName || 'Người dùng',
           silent: true
         });
         return;
-      } catch (_) {
-        // Saved session expired or PIN changed -> fall through to gate
-      }
+      } catch (_) {}
     }
 
     renderShell();
