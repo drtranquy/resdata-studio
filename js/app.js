@@ -148,7 +148,7 @@
   }
 
   function refreshAiIndicators() {
-    const st = aiParser ? aiParser.getStatus() : { ready: false, activeProvider: 'none', model: 'gemini-2.5-flash' };
+    const st = aiParser ? aiParser.getStatus() : { ready: false, activeProvider: 'none', model: 'gemini-3.5-flash-lite' };
     const dot = $('topbarAiDot');
     if (dot) dot.classList.toggle('ready', st.ready);
 
@@ -176,7 +176,7 @@
     const radio = document.querySelector(`input[name="aiProviderMode"][value="${cfg.provider || 'shared'}"]`);
     if (radio) radio.checked = true;
     $('aiApiKeyInput').value = cfg.apiKey || '';
-    $('aiModelSelect').value = cfg.model || 'gemini-2.5-flash';
+    $('aiModelSelect').value = cfg.model || 'gemini-3.5-flash-lite';
     $('aiSharedStatusDesc').innerHTML = st.sharedServerConfigured
       ? '<strong style="color:var(--success);">✓ Đã kích hoạt trên máy chủ Supabase</strong> — Cả nhóm dùng chung tự động, không cần nhập Key.'
       : 'Máy chủ Supabase chưa có <code>GEMINI_API_KEY</code>. Trưởng nhóm chỉ cần thêm secret 1 lần trên Supabase Dashboard.';
@@ -2129,7 +2129,7 @@
     });
 
     $('btnClearAiKey').addEventListener('click', () => {
-      aiParser.saveConfig({ provider: 'shared', apiKey: '', model: 'gemini-2.5-flash', enabled: true });
+      aiParser.saveConfig({ provider: 'shared', apiKey: '', model: 'gemini-3.5-flash-lite', enabled: true });
       $('aiApiKeyInput').value = '';
       refreshAiIndicators();
       closeModal('aiSettingsBackdrop');

@@ -17,7 +17,7 @@
   const DEFAULT_CONFIG = {
     provider: 'shared', // 'shared' | 'personal'
     apiKey: '',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     enabled: true
   };
 
@@ -26,10 +26,12 @@
       const raw = global.localStorage.getItem(AI_CONFIG_KEY) || global.localStorage.getItem('resdata_gemini_ai_config_v1');
       if (!raw) return { ...DEFAULT_CONFIG };
       const parsed = JSON.parse(raw);
+      let model = parsed.model || 'gemini-3.5-flash-lite';
+      if (model === 'gemini-2.5-flash' || model === 'gemini-2.5-pro') model = 'gemini-3.5-flash-lite';
       return {
         provider: parsed.provider || (parsed.apiKey ? 'personal' : 'shared'),
         apiKey: String(parsed.apiKey || '').trim(),
-        model: parsed.model || 'gemini-2.5-flash',
+        model,
         enabled: parsed.enabled !== false
       };
     } catch (_) {
@@ -41,7 +43,7 @@
     const clean = {
       provider: cfg.provider || 'shared',
       apiKey: String(cfg.apiKey || '').trim(),
-      model: cfg.model || 'gemini-2.5-flash',
+      model: cfg.model || 'gemini-3.5-flash-lite',
       enabled: cfg.enabled !== false
     };
     try {
@@ -186,7 +188,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action,
-          model: model || 'gemini-2.5-flash',
+          model: model || 'gemini-3.5-flash-lite',
           studyCode: (authContext && authContext.studyCode) || '',
           pin: (authContext && authContext.pin) || '',
           parts: parts || [],
@@ -205,7 +207,7 @@
   }
 
   async function callDirectGeminiJson(parts, promptText, apiKey, model) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-2.5-flash')}:generateContent`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-3.5-flash-lite')}:generateContent`;
     let res;
     try {
       res = await fetch(endpoint, {
@@ -265,7 +267,7 @@
       [],
       'Trả về JSON đúng dạng {"ok": true}',
       (apiKey || '').trim(),
-      model || 'gemini-2.5-flash'
+      model || 'gemini-3.5-flash-lite'
     );
     return !!(res && res.ok);
   }
